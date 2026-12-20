@@ -1421,11 +1421,17 @@ describe('SyncService and the session', () => {
 
     it('a server that stays down is asked once per backoff, never in a loop', async () => {
       const push = vi.spyOn(api, 'push').mockRejectedValue(new TypeError('Failed to fetch'))
-      await outbox.enqueue(TOGGLE)
+      const { id } = await outbox.enqueue(TOGGLE)
+      // Its backoff counts from the clock at the answer: the clock moves only after that.
+      const failed = (attempts: number) =>
+        vi.waitFor(
+          async () => expect(await db.outbox.get(id)).toMatchObject({ state: 'pending', attempts }),
+          { timeout: 5000 }
+        )
       sync.requestPush()
-      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+      await failed(1)
       clock.advance(1000)
-      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2), { timeout: 3000 })
+      await failed(2)
 
       // The second backoff is two seconds and the clock does not move: nothing more is due.
       await new Promise((resolve) => setTimeout(resolve, 2500))
