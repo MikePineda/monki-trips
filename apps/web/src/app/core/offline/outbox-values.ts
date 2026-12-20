@@ -29,6 +29,31 @@ const SOURCES: Partial<Record<SyncTable, readonly string[]>> = {
   expenses: ['amountMinor', 'currency', 'fxRate'],
 }
 
+/**
+ * What of `mine` stands over a server row last written at `updatedAt`.
+ * Earlier versions left a refused change as it was when the person fixed it
+ * and the server took the fix, so a field of one is dropped when the row is
+ * newer than it: the row may hold that fix. The row does not say which of
+ * its fields is newer, but a change refused by this version loses the
+ * fields settled after it, so what it holds always stands. Either way the
+ * entry stays in the outbox, and a retry sends its value.
+ */
+export function standing(mine: UnsettledRow, updatedAt: string): UnsettledRow {
+  const settled = [...mine.doubted]
+    .filter(([, changedAt]) => Date.parse(updatedAt) > Date.parse(changedAt))
+    .map(([field]) => field)
+  if (settled.length === 0) {
+    return mine
+  }
+  return {
+    ...mine,
+    fields: new Set([...mine.fields].filter((field) => !settled.includes(field))),
+    changes: Object.fromEntries(
+      Object.entries(mine.changes).filter(([field]) => !settled.includes(field))
+    ),
+  }
+}
+
 /** Whether the device holds legs of this event. */
 export async function hasLegs(db: MonkiTripsDb, eventId: string): Promise<boolean> {
   return (await db.segments.where('eventId').equals(eventId).count()) > 0
@@ -111,11 +136,16 @@ export async function restoreRow(
   }
 }
 
-/** Every row the outbox still changes, for the boot: rows an earlier version overwrote come back. */
+/**
+ * Every row the outbox still changes, for the boot: rows an earlier version
+ * overwrote come back, except where the server's may be the newer word.
+ */
 export async function restoreRows(db: MonkiTripsDb, unsettled: UnsettledRows): Promise<void> {
   for (const mine of unsettled.values()) {
-    if (mine.table) {
-      await restoreRow(db, mine.table, mine.id, mine)
+    const row =
+      mine.table && ((await db.table(mine.table).get(mine.id)) as SyncRowMap[SyncTable] | undefined)
+    if (mine.table && row) {
+      await restoreRow(db, mine.table, mine.id, standing(mine, row.updatedAt))
     }
   }
 }

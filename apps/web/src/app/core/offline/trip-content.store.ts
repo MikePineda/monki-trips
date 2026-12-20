@@ -72,14 +72,21 @@ export class TripContentStore {
   }
 
   /** Removes the row (and, for an event, its legs and seats) and queues the delete. */
-  async remove(input: ContentDelete): Promise<void> {
+  remove(input: ContentDelete): Promise<void> {
+    return this.removeRows(input, [])
+  }
+
+  /** `gone`: the rows that already left the device with it, when "Undo" had its time. */
+  private async removeRows(input: ContentDelete, gone: readonly string[]): Promise<void> {
     const db = await this.database
     await db.transaction('rw', [...this.deleteTables(db), db.outbox], async () => {
+      const cascade = [...new Set([...gone, ...(await this.childrenOf(db, input))])]
       await this.deleteLocally(db, input)
       await this.outbox.enqueueMutation(
         db,
         input.tripId,
-        this.mutation({ ...input, changes: {} }, 'delete', this.clock())
+        this.mutation({ ...input, changes: {} }, 'delete', this.clock()),
+        cascade
       )
     })
     this.sync.requestPush()
@@ -93,11 +100,12 @@ export class TripContentStore {
   async removeWithUndo(input: ContentDelete, windowMs: number): Promise<DeferredDelete> {
     const db = await this.database
     const snapshot = await this.snapshotRows(db, input)
+    const children = await this.childrenOf(db, input)
     await db.transaction('rw', this.deleteTables(db), () => this.deleteLocally(db, input))
     let queued = false
     const timer = setTimeout(() => {
       queued = true
-      void this.remove(input)
+      void this.removeRows(input, children)
     }, windowMs)
     return {
       undo: async () => {
@@ -183,6 +191,14 @@ export class TripContentStore {
     if (segment) {
       await this.recomputeEvent(db, segment.eventId, this.clock())
     }
+  }
+
+  /** The legs and seats that go with an event, the seats that go with a leg. */
+  private async childrenOf(db: MonkiTripsDb, { entity, id }: ContentDelete): Promise<string[]> {
+    const legs =
+      entity === 'event' ? await db.segments.where('eventId').equals(id).primaryKeys() : []
+    const parents = entity === 'segment' ? [id] : legs
+    return [...legs, ...(await db.seats.where('segmentId').anyOf(parents).primaryKeys())]
   }
 
   /** The rows a delete would remove, for undo. */

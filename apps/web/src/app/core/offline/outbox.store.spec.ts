@@ -109,6 +109,7 @@ describe('OutboxStore', () => {
       createdAt: clock.now,
       nextAttemptAt: null,
       error: null,
+      supersedes: true,
     })
     expect(await db.outbox.get(queued.id)).toEqual(queued)
   })
@@ -262,6 +263,7 @@ describe('OutboxStore', () => {
       id: 't1',
       fields: new Set(['name']),
       changes: { name: 'Demo loop' },
+      doubted: new Map(),
       syncState: 'pending',
     })
     expect(rows.get(rowKey('emergency', 't1'))).toEqual({
@@ -269,6 +271,7 @@ describe('OutboxStore', () => {
       id: 't1',
       fields: new Set(['notes']),
       changes: { notes: 'x' },
+      doubted: new Map(),
       syncState: 'failed',
     })
   })

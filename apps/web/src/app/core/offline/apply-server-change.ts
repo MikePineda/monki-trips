@@ -1,7 +1,7 @@
 import type { Table } from 'dexie'
 import type { MonkiTripsDb } from './db'
 import { rowKey, type UnsettledRows } from './outbox.store'
-import { restoreSplit, withOutboxValues } from './outbox-values'
+import { restoreSplit, standing, withOutboxValues } from './outbox-values'
 import { mergePendingRow } from './pending-merge'
 import { SYNC_TABLES, type SyncChange } from './records'
 
@@ -31,7 +31,8 @@ export async function applyServerChange(
     await table.delete(change.row.id)
     return
   }
-  const mine = unsettled.get(rowKey(change.table, change.row.id))
+  const held = unsettled.get(rowKey(change.table, change.row.id))
+  const mine = held && standing(held, change.row.updatedAt)
   if (mine?.fields.has('*')) {
     return
   }
@@ -67,8 +68,13 @@ async function splitUnsettled(
   const expenseId = change.deleted
     ? (await db.expenseShares.get(change.row.id))?.expenseId
     : change.row.expenseId
-  const fields = expenseId && unsettled.get(rowKey('expenses', expenseId))?.fields
-  return !!fields && (fields.has('shares') || fields.has('*'))
+  const mine = expenseId && unsettled.get(rowKey('expenses', expenseId))
+  if (!mine) {
+    return false
+  }
+  const expense = await db.expenses.get(expenseId)
+  const { fields } = expense ? standing(mine, expense.updatedAt) : mine
+  return fields.has('shares') || fields.has('*')
 }
 
 /**
