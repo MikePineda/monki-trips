@@ -167,6 +167,16 @@ describe('OutboxStore', () => {
     }
   })
 
+  it('a mutation put back keeps its turn: no attempt counted, no new backoff', async () => {
+    const queued = await outbox.enqueue(EXPENSE)
+    await outbox.markSyncing(queued.id)
+
+    await outbox.putBack(queued.id)
+
+    expect(await db.outbox.get(queued.id)).toEqual(queued)
+    expect((await outbox.nextToSend())?.id).toBe(queued.id)
+  })
+
   it('a mutation waiting for its backoff holds back the newer ones of its trip, not other trips', async () => {
     const waiting = await outbox.enqueue(EXPENSE)
     const sameTrip = await outbox.enqueue(EXPENSE)

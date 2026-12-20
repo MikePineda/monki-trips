@@ -39,6 +39,11 @@ describe('outbox transition', () => {
     expect(() => transition('pending', 'discard')).toThrow(IllegalOutboxTransition)
   })
 
+  it('a change leaves, sent or refused, once its row was deleted by a newer one', () => {
+    expect(transition('pending', 'superseded')).toEqual({ removed: true })
+    expect(transition('failed', 'superseded')).toEqual({ removed: true })
+  })
+
   it('every move outside the state machine throws and names it', () => {
     const legal = new Set([
       'pending:send',
@@ -47,9 +52,19 @@ describe('outbox transition', () => {
       'syncing:reset',
       'failed:retry',
       'failed:discard',
+      'pending:superseded',
+      'failed:superseded',
     ])
     const states: OutboxState[] = ['pending', 'syncing', 'failed']
-    const events: OutboxEvent[] = ['send', 'acknowledged', 'rejected', 'retry', 'discard', 'reset']
+    const events: OutboxEvent[] = [
+      'send',
+      'acknowledged',
+      'rejected',
+      'retry',
+      'discard',
+      'reset',
+      'superseded',
+    ]
 
     for (const state of states) {
       for (const event of events) {

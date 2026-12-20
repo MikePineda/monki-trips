@@ -15,7 +15,7 @@ import { SessionStore } from '../session/session.store'
 import { applyServerChange, serverChangeTables } from './apply-server-change'
 import { CLOCK } from './clock'
 import type { MonkiTripsDb } from './db'
-import { syncedEntitiesKey } from './entity-tables'
+import { ENTITY_TABLES, syncedEntitiesKey } from './entity-tables'
 import {
   META_CURSOR,
   META_DEVICE_USER,
@@ -24,6 +24,7 @@ import {
   META_SYNCED_ENTITIES,
   MetaStore,
 } from './meta.store'
+import { outboxMutation } from './mutation'
 import { OnlineStore } from './online.store'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore, rowKey } from './outbox.store'
@@ -78,6 +79,14 @@ export class SyncService {
   private pushing: Promise<void> | null = null
   /** Someone asked for a push while one was running: go round once more. */
   private pushAgain = false
+  /**
+   * The running push is only a try, because the pull before it failed: a
+   * change that gets no answer is put back as it was. An ordinary push
+   * asked for meanwhile ends this, and sends that change itself.
+   */
+  private trying = false
+  /** A try put a change back: no backoff will wake it. */
+  private putBack = false
   private started = false
   private recovering: Promise<void> | null = null
   private readonly foreground = signal(true)
@@ -186,6 +195,23 @@ export class SyncService {
    * ends: what could not go waits for its backoff and the next trigger.
    */
   push(): Promise<void> {
+    this.trying = false
+    return this.startPush()
+  }
+
+  /**
+   * The push after a failed pull. On a weak signal a small change may get
+   * through where a page of rows did not. With no network at all it is one
+   * lost request, and it must cost the change nothing: no attempt counted
+   * and no backoff, so the next sync sends it at once, as if this push had
+   * never been tried. A push already running goes on as it was.
+   */
+  private tryPush(): Promise<void> {
+    this.trying ||= this.pushing === null
+    return this.startPush()
+  }
+
+  private startPush(): Promise<void> {
     if (this.pushing) {
       this.pushAgain = true
       return this.pushing
@@ -195,20 +221,35 @@ export class SyncService {
         let answered: boolean
         do {
           this.pushAgain = false
+          this.putBack = false
           answered = await this.drain()
-        } while (answered && this.pushAgain)
+          // An ordinary push that joined a try still sends the change the try put back.
+        } while (this.pushAgain && (answered || (this.putBack && !this.trying)))
       } finally {
         // In the same step as the last look at `pushAgain`: a push asked for from here on starts anew.
         this.pushing = null
+        this.trying = false
         this.pushesEnded.update((count) => count + 1)
       }
     })
     return this.pushing
   }
 
-  /** Pull, then push (which pulls again when the server answered). */
+  /**
+   * Pull, then push (which pulls again when the server answered). A pull
+   * that fails does not hold back what waits: that is tried too, and the
+   * caller gets the pull's error afterwards. Not after a 401: the session
+   * that asked is over, and a newer one starts its own sync.
+   */
   async syncNow(): Promise<void> {
-    await this.pull()
+    try {
+      await this.pull()
+    } catch (error) {
+      if (!(error instanceof ApiFailure && error.isStatus(401))) {
+        await this.trigger(() => this.tryPush())
+      }
+      throw error
+    }
     await this.push()
   }
 
@@ -270,7 +311,8 @@ export class SyncService {
    * for it, every row from scratch. That second reading never touches the
    * stored cursor: a pull from scratch leaves tombstones out and answers a
    * cursor already past them, while the stored one still brings them.
-   * Writes nothing once the device is not `owner`'s any more.
+   * A newly mapped entity asks for it too: the stored cursor skipped its
+   * rows. Writes nothing once the device is not `owner`'s any more.
    */
   private async pullPages(owner: string | undefined): Promise<void> {
     const entities = syncedEntitiesKey()
@@ -280,8 +322,6 @@ export class SyncService {
       if (this.signedOut()) {
         throw new Error('Nobody is signed in')
       }
-      // A newly mapped entity: the stored cursor skipped its rows, so the first page starts from scratch.
-      const fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
       const stored = await this.meta.get<string>(META_CURSOR)
       const reread: string | undefined = upToDate
         ? await this.meta.get<string>(META_REREAD)
@@ -289,8 +329,7 @@ export class SyncService {
       if (upToDate && reread === undefined) {
         return
       }
-      const from: string | null | undefined = reread ?? (fromScratch ? null : stored)
-      const result: SyncPullResult = await this.ask(() => this.api.pull(from || null))
+      const result: SyncPullResult = await this.ask(() => this.api.pull((reread ?? stored) || null))
       const pulledAt = this.clock()
       const db = await this.database
       const outcome = await db.transaction(
@@ -305,6 +344,11 @@ export class SyncService {
           if (current !== stored) {
             // Cleared: whoever did it (an expired cursor, a sign-out) reads everything again.
             return current === undefined ? 'ended' : 'moved'
+          }
+          const newMapping = (await db.meta.get(META_SYNCED_ENTITIES))?.value !== entities
+          if (upToDate && newMapping) {
+            // Another version of the app, in another tab, needs rows this one skips: it reads them.
+            return 'ended'
           }
           if (upToDate && (await db.meta.get(META_REREAD))?.value !== reread) {
             // Another pull got further with it, or one more lost answer starts it over.
@@ -322,6 +366,8 @@ export class SyncService {
             await db.meta.bulkPut([
               { key: META_CURSOR, value: result.cursor },
               { key: META_SYNCED_ENTITIES, value: entities },
+              // In one step with the mapping, so it is never taken as read. Without a cursor this is it.
+              ...(newMapping && stored ? [{ key: META_REREAD, value: '' }] : []),
             ])
           } else if (result.hasMore) {
             await db.meta.put({ key: META_REREAD, value: result.cursor })
@@ -402,7 +448,7 @@ export class SyncService {
     let sent = false
     let answered = true
     for (let next = await this.outbox.nextToSend(); next; next = await this.outbox.nextToSend()) {
-      answered = !this.signedOut() && (await this.send(next))
+      answered = (await this.maySend()) && (await this.send(next))
       if (!answered) {
         break
       }
@@ -414,14 +460,32 @@ export class SyncService {
     return answered
   }
 
+  /** The outbox belongs to the device's account: nobody else's session sends it. */
+  private async maySend(): Promise<boolean> {
+    const owner = await this.meta.get<string>(META_DEVICE_USER)
+    const account = untracked(this.session.user)?.id
+    return !this.signedOut() && (owner === undefined || account === undefined || owner === account)
+  }
+
+  /** No answer: it waits out a backoff, unless it was sent as a try only. */
+  private async unanswered(id: string, tried: boolean): Promise<void> {
+    if (tried) {
+      this.putBack = true
+      await this.outbox.putBack(id)
+    } else {
+      await this.outbox.scheduleRetry(id)
+    }
+  }
+
   /** Sends one mutation; false when there was no answer (retry later). */
   private async send(mutation: OutboxRecord): Promise<boolean> {
+    const tried = this.trying
     await this.outbox.markSyncing(mutation.id)
     let result: SyncPushResult
     try {
       result = await this.ask(() => this.api.push([{ ...mutation, state: 'syncing' }]))
     } catch (error) {
-      await this.outbox.scheduleRetry(mutation.id)
+      await this.unanswered(mutation.id, tried)
       if (error instanceof ApiFailure && error.is('E_BAD_CSRF_TOKEN')) {
         // What a push of an expired session gets: a pull renews the token, or gets the 401.
         await this.trigger(() => this.pull())
@@ -435,6 +499,7 @@ export class SyncService {
       await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
         await this.outbox.supersedeIn(db, mutation.id)
         await this.outbox.acknowledgeIn(db, mutation.id)
+        await dropDeletedRow(db, mutation)
         await settleSyncState(db, mutation)
         if (result.duplicates?.includes(mutation.id)) {
           // The pulls since the lost answer went past rows this change hid: read everything again.
@@ -456,7 +521,7 @@ export class SyncService {
       this.notifier.conflictResolved()
     } else {
       // An answer that does not mention the mutation counts as no answer.
-      await this.outbox.scheduleRetry(mutation.id)
+      await this.unanswered(mutation.id, tried)
       return false
     }
     await this.adoptServerShares(result.expenseShares ?? [])
@@ -522,6 +587,15 @@ export class SyncService {
 
   private visible(): boolean {
     return this.document.visibilityState === 'visible'
+  }
+}
+
+/** The row of an accepted deletion, should the device still (or again) hold it: no pull may bring its tombstone. */
+async function dropDeletedRow(db: MonkiTripsDb, entry: OutboxRecord): Promise<void> {
+  const mutation = outboxMutation(entry)
+  const table = mutation?.op === 'delete' ? ENTITY_TABLES[mutation.entity] : undefined
+  if (mutation && table) {
+    await db.table(table).delete(mutation.id)
   }
 }
 

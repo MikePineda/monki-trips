@@ -5,8 +5,8 @@ import { liveSignal } from './live'
 /** Known meta keys. */
 export const META_CURSOR = 'sync.cursor'
 /**
- * Set after a lost answer: everything has to be read again from scratch,
- * beside the stored cursor. Holds how far that got: '' at the start, then
+ * Set after a lost answer, and when the app maps a new entity: everything
+ * has to be read again from scratch, beside the stored cursor. Holds how far that got: '' at the start, then
  * the cursor of its next page. Gone once it has finished.
  */
 export const META_REREAD = 'sync.reread'

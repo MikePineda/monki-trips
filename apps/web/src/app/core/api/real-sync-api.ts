@@ -38,8 +38,9 @@ const ROW_LOST_CODES = new Set(['E_ROW_DELETED', 'E_CONFLICT'])
  * answers another row means the server already had one: the device's own
  * goes); partial means the
  * server kept newer fields (its row wins); a tombstone or a unique-row
- * conflict drops the device's row; any other rejection is kept for the
- * person to decide.
+ * conflict drops the device's row; a deletion of a row the server has no
+ * trace of is done, so accepted; any other rejection is kept for the person
+ * to decide.
  */
 export class RealSyncApi implements SyncApi {
   constructor(private readonly client: ApiClientLoader) {}
@@ -127,7 +128,10 @@ function collect(result: SyncPushResult, mutation: SyncMutation, outcome: SyncMu
     }
     case 'rejected': {
       const code = outcome.error?.code ?? ''
-      if (ROW_LOST_CODES.has(code) && table) {
+      if (mutation.op === 'delete' && code === 'E_ROW_DELETED') {
+        // What the person asked for: nobody changed anything under them.
+        result.accepted.push(mutation.mutationId)
+      } else if (ROW_LOST_CODES.has(code) && table) {
         result.conflicts.push({ id: mutation.mutationId, serverRow: rowLost(table, mutation.id) })
       } else {
         result.rejected.push({

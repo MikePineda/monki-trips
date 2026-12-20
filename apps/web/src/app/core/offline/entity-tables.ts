@@ -5,8 +5,9 @@ import type { SyncTable } from './records'
  * Which device table holds each sync entity. Entities missing here
  * are ignored by the sync client until
  * their work package defines the device's row shape. When this set changes
- * the sync service pulls from scratch once (`syncedEntitiesKey`), so rows of
- * a newly mapped entity that the old cursor had already skipped arrive too.
+ * the sync service goes on from its cursor, which brings what was deleted,
+ * and then reads everything from scratch once (`syncedEntitiesKey`), so rows
+ * of a newly mapped entity that the cursor had already skipped arrive too.
  * This is the one way a mapping change forces a full pull: a Dexie upgrade
  * never drops the cursor for it.
  */
