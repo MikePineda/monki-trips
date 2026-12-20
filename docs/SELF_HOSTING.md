@@ -83,8 +83,33 @@ docker compose down -v   # also deletes all data
 Every variable the app understands is documented in
 `apps/api/.env.example` (mail, object storage, AI provider, exchange rates).
 Anything left out of `.env` keeps its safe default: mail goes to the log and
-AI features stay off. Document uploads arrive in a later release and will
-need S3-compatible object storage (`DRIVE_DISK=s3` with every `S3_*` value).
+AI features stay off.
+
+### Document storage
+
+Uploaded documents go to S3-compatible object storage: set `DRIVE_DISK=s3`
+and every `S3_*` value. `DRIVE_DISK=fs` keeps them inside the container, so
+they are lost with it: fine for a trial, not for a real trip.
+
+The bucket stays private. Opening a file redirects to a signed address on the
+storage's own host, and "Save offline" reads it from the page, so the bucket
+**needs a CORS rule that allows `GET` from your `APP_URL`**. Without it
+"Save offline" fails.
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://trips.example.com"],
+    "AllowedMethods": ["GET"],
+    "AllowedHeaders": [],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+Use the exact origin (scheme and host, no path, no trailing slash). Then check
+it on a phone: open a document, tap "Save offline", switch on airplane mode
+and open it again.
 
 ### Weather
 

@@ -25,7 +25,7 @@ relevant ones:
 | `REGISTRATION_OPEN`                                                          | `true` only while creating the first accounts.                                              |
 | `MIGRATE_ON_START`                                                           | `true` with one replica; migrate out of band with several.                                  |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_DATABASE`, `DB_POOL_MAX` | `DB_PASSWORD` is a secret.                                                                  |
-| `DRIVE_DISK`, `S3_*`                                                         | `fs` until storage is configured; `s3` requires every `S3_*` value.                         |
+| `DRIVE_DISK`, `S3_*`                                                         | `fs` until storage is configured; `s3` needs all `S3_*` and bucket CORS.                    |
 | `MAIL_DRIVER`, `MAIL_FROM`, `RESEND_API_KEY`                                 | `log` never sends; `resend` requires the key and the sender.                                |
 | `LLM_PROVIDER`, `LLM_*`                                                      | See "LLM" below. `anthropic` requires `LLM_API_KEY` and `LLM_MODEL`.                        |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`                     | Web push. All three or none; the private key is a secret.                                   |
