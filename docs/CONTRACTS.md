@@ -121,16 +121,24 @@ All trip content is written through `POST /sync/push`, online too; the REST
 routes above cover auth, trips, members, invitations, files and the computed
 views. Both sync routes are per account, not per trip.
 
-**Push** body: `{ mutations: [{ mutationId, tripId, entity, op, id, changes, changedAt }] }`,
+**Push** body: `{ mutations: [{ mutationId, tripId, entity, op, id, changes, changedAt, existing?, retriedAt? }] }`,
 at most 100. `mutationId`, `tripId` and `id` are client UUIDs (`id` is the
 row; for `emergency` it equals `tripId`); `op` is `upsert` or `delete`;
 `changes` carries only the fields that changed, in the entity's wire shape;
 `changedAt` is when the person made the change (any ISO 8601 instant, UTC
 when it has no offset), clamped on the server to `[now − 45 days, now]`; an
 `upsert` that would create a row and whose unclamped `changedAt` is more than
-90 days old (the sync horizon) is refused with `E_SYNC_CURSOR_EXPIRED`, as
-the row may have been deleted and forgotten since (the device keeps the
-refused change for the person to decide); one that is not an instant rejects that mutation (`E_VALIDATION_ERROR` on
+90 days old (the sync horizon) is refused with `E_CHANGE_TOO_OLD`, as
+the row may have been deleted and forgotten since. The device keeps the
+refused change with its row; when the person asks for it again it goes with
+`retriedAt`, the instant they asked, and is saved while that is inside the
+horizon: a resend nobody asked for never brings a purged row back.
+`existing: true` says the mutation edits a row the server already had: when
+no such row is left (its tombstone was purged) the answer is `E_ROW_DELETED`
+and nothing is created. The web sends it for every edit of a settled row,
+and leaves it out while the creation of the row is still in the outbox;
+without it, as older clients send, such an edit creates the row when its
+fields allow it. A `changedAt` that is not an instant rejects that mutation (`E_VALIDATION_ERROR` on
 `changedAt`), not the batch. Minor amounts are integers within
 ±`Number.MAX_SAFE_INTEGER` (also once converted to the base currency) and a
 `fxRate` is greater than zero. Entities: `trip` (name, dates, budget, `homeTz`;
@@ -179,12 +187,12 @@ share of that expense (an id of another expense or trip answers
 
 Each mutation runs in its own transaction and answers one of:
 
-| status      | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `applied`   | every field won; `row` is the server's row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `partial`   | at least one field lost against a newer stored change (`rejectedFields`); `row` shows what the server kept.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `duplicate` | this `mutationId` was applied before (same account, still a member, in the last 90 days); the stored result comes back (after leaving the trip: `rejected E_ROW_NOT_FOUND`). Rejections are not stored: a retry is re-evaluated. Also an insert of a row the trip already has under another id (a task with a `templateItemKey` already present): nothing is written and `row` is the server's row, which the device adopts in place of its own.                                                                                                                                                                                                                                                       |
-| `rejected`  | nothing was written; `error: { code, message, errors? }`. `E_ROW_NOT_FOUND` (not a member, id of another trip, missing parent, unknown row), `E_ROW_DELETED` (tombstones always win; `row` is the tombstone), `E_SYNC_CURSOR_EXPIRED` (a creation made before the sync horizon), `E_TRIP_ROLE`, `E_BASE_CURRENCY_LOCKED`, `E_VALIDATION_ERROR` (with `errors`), `E_BAD_REQUEST` (an operation the entity does not allow), `E_CONFLICT` (a `mutationId` of another account, or a second live row where only one may exist: a seat per traveller and segment, a share per traveller and expense). A value the database cannot store is `E_VALIDATION_ERROR` too: one bad mutation never fails the batch. |
+| status      | meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`   | every field won; `row` is the server's row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `partial`   | at least one field lost against a newer stored change (`rejectedFields`); `row` shows what the server kept.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `duplicate` | this `mutationId` was applied before (same account, still a member, in the last 90 days); the stored result comes back (after leaving the trip: `rejected E_ROW_NOT_FOUND`). Rejections are not stored: a retry is re-evaluated. Also an insert of a row the trip already has under another id (a task with a `templateItemKey` already present): nothing is written and `row` is the server's row, which the device adopts in place of its own.                                                                                                                                                                                                                                                                                                                                                |
+| `rejected`  | nothing was written; `error: { code, message, errors? }`. `E_ROW_NOT_FOUND` (not a member, id of another trip, missing parent, unknown row), `E_ROW_DELETED` (tombstones always win; `row` is the tombstone, absent when it was purged and the mutation says `existing`), `E_CHANGE_TOO_OLD` (a creation made before the sync horizon that nobody asked for again since), `E_TRIP_ROLE`, `E_BASE_CURRENCY_LOCKED`, `E_VALIDATION_ERROR` (with `errors`), `E_BAD_REQUEST` (an operation the entity does not allow), `E_CONFLICT` (a `mutationId` of another account, or a second live row where only one may exist: a seat per traveller and segment, a share per traveller and expense). A value the database cannot store is `E_VALIDATION_ERROR` too: one bad mutation never fails the batch. |
 
 Every result of an `expense` mutation that names its row (`row`) also carries
 `shares`: the expense's live split as the server keeps it after the mutation,
@@ -221,7 +229,8 @@ removed member stops receiving the trip). The cursor is opaque and signed
 encodes the last change stamp delivered and its issue time, and one older
 than the purge horizon (90 days), edited, or with a stamp beyond the bigint
 range answers 410 `E_SYNC_CURSOR_EXPIRED`: the client
-clears its cache, keeps its outbox and pulls again without a cursor. Pages
+clears its cache, keeps its outbox and every row the outbox still changes,
+and pulls again without a cursor. Pages
 follow the global change order and never skip a row committed by a
 transaction that was still open when an earlier page was read. While a pull
 still has pages left its cursor keeps the issue time of the cursor the
@@ -773,8 +782,8 @@ due at `now`:
 - **Claim, files, rows.** A trip or an account is first claimed in a short
   transaction: locked, checked again, marked with `purge_started_at`. From
   that commit on nothing brings it back. Then its files are deleted from
-  storage, with no transaction open, and last its row, in another short
-  transaction. When storage fails, time runs out or the process dies, the
+  storage, with no transaction open, each document's row right after its
+  file, and last its own row, in another short transaction. When storage fails, time runs out or the process dies, the
   mark and the row stay and the next run goes on from there; an object that
   does not exist counts as deleted.
 - **A claimed trip** is soft-deleted and has no live member: every route,
@@ -789,7 +798,8 @@ due at `now`:
   a trip with other live members is skipped and counted as `blocked`. A
   member who left does not count as a member, nor does one whose account
   goes in the same run: accounts that share an owned trip are claimed
-  together or not at all.
+  together or not at all. An account that gets a trip while it is being
+  claimed waits for the next run.
 - **Nothing live changes on the devices.** A tombstone another row still
   points at is kept (`held`): deleting it would change the live rows that
   point at it and send them to every device. A held document still loses its
@@ -799,7 +809,9 @@ due at `now`:
 - **Bounded.** One run deletes at most 200 trips, 200 accounts (blocked ones
   do not count), 200 documents and 10,000 rows of each other kind, in
   batches of 500, and starts no file or batch after five minutes. What needs
-  no storage goes first. The rest waits for the next day.
+  no storage goes first: trips, then accounts, without files, and only then
+  the ones with files. The rest waits for the next day, and a trip with more
+  files than one run deletes goes on where it stopped.
 - **Logs hold counts**, never an id, a name, an address or a storage key.
 
 ## Typed client
