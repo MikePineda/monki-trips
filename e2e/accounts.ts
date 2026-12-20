@@ -82,6 +82,7 @@ export const SOLO_JOURNEYS = [
   'j21',
   'j22',
   'j22c',
+  'j23',
 ] as const
 
 export type SoloJourney = (typeof SOLO_JOURNEYS)[number]

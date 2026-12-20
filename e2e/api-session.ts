@@ -142,10 +142,15 @@ export class ApiSession {
     return body.data
   }
 
+  /** Soft-deletes one trip the account owns. */
+  async deleteTrip(tripId: string): Promise<void> {
+    await this.write('delete', `/api/v1/trips/${tripId}`)
+  }
+
   /** Soft-deletes every trip the account owns, so a journey starts from an empty list. */
   async deleteAllTrips(): Promise<void> {
     for (const id of await this.tripIds()) {
-      await this.write('delete', `/api/v1/trips/${id}`)
+      await this.deleteTrip(id)
     }
   }
 
