@@ -7,7 +7,8 @@ import { SESSION_VERSION_KEY } from '#services/session_login'
  * Requires a signed-in person. Beyond the guard's own check, the session
  * must carry the account's current `sessionVersion` (otherwise it was
  * revoked by "sign out everywhere", a password reset or an operator) and the
- * account must not be disabled. Failures end the session and answer JSON.
+ * account must not be disabled. One that a purge claimed no longer exists.
+ * Failures end the session and answer JSON.
  */
 export default class AuthMiddleware {
   async handle(ctx: HttpContext, next: NextFn) {
@@ -16,7 +17,8 @@ export default class AuthMiddleware {
       throw new ApiException('E_UNAUTHORIZED')
     }
     const user = guard.getUserOrFail()
-    if (ctx.session.get(SESSION_VERSION_KEY) !== user.sessionVersion) {
+    const revoked = ctx.session.get(SESSION_VERSION_KEY) !== user.sessionVersion
+    if (revoked || user.purgeStartedAt) {
       await guard.logout()
       throw new ApiException('E_UNAUTHORIZED')
     }

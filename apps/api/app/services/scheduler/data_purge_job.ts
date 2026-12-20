@@ -3,26 +3,31 @@ import { Logger } from '@adonisjs/core/logger'
 import { Clock } from '#services/clock'
 import { AccountPurge } from '#services/purge/account_purge'
 import { ExpiredRows } from '#services/purge/expired_rows'
+import { addCounts, type PurgeCounts } from '#services/purge/purge_counts'
 import { purgeFailure } from '#services/purge/purge_failure'
+import { PurgePlanner, type PurgePlan } from '#services/purge/purge_plan'
 import { PurgeRun } from '#services/purge/purge_run'
 import { PurgeSwitch } from '#services/purge/purge_switch'
 import { TombstonePurge } from '#services/purge/tombstone_purge'
 import { TripPurge } from '#services/purge/trip_purge'
 import type { ScheduledJob } from '#services/scheduler/scheduled_job'
 
-/** One kind of data: how to count what is due and how to delete it. Both answer counts only. */
+/** One pass over one kind of data. Both modes answer counts only. */
 interface PurgeStep {
   kind: string
-  count: (now: Date) => Promise<object>
-  purge: (run: PurgeRun) => Promise<object>
+  /** What every pass over this kind would delete; the second pass of a kind has none. */
+  count?: (now: Date, plan: PurgePlan) => Promise<object>
+  purge: (run: PurgeRun, plan: PurgePlan) => Promise<object>
 }
 
 /**
  * Once a day: deletes for good what the app promised to delete, or, unless
- * `DATA_PURGE=on`, only logs how much is due. The log holds counts, never
- * an id, a name or a storage key. A step that fails does not stop the
- * others; the run then ends as `failed` in `scheduler_runs` and the next
- * day tries again.
+ * `DATA_PURGE=on`, only logs how much is due. Both work from one plan of
+ * what goes as a whole, so the report announces what `on` then deletes.
+ * Steps that need no storage run first: one that hangs cannot starve them.
+ * The log holds counts, never an id, a name or a storage key. A step that
+ * fails does not stop the others; the run then ends as `failed` in
+ * `scheduler_runs` and the next day tries again.
  */
 @inject()
 export class DataPurgeJob implements ScheduledJob {
@@ -34,46 +39,57 @@ export class DataPurgeJob implements ScheduledJob {
     private readonly logger: Logger,
     private readonly purgeSwitch: PurgeSwitch,
     private readonly clock: Clock,
+    private readonly planner: PurgePlanner,
     trips: TripPurge,
     accounts: AccountPurge,
     tombstones: TombstonePurge,
     expired: ExpiredRows
   ) {
     this.steps = [
+      ...(['sync_mutations', 'user_tokens'] as const).map((table) => ({
+        kind: table,
+        count: async (now: Date, { whole }: PurgePlan) => ({
+          rows: await expired.count(table, now, whole),
+        }),
+        purge: async (run: PurgeRun, { whole }: PurgePlan) => ({
+          rows: await expired.purge(table, run, whole),
+        }),
+      })),
+      {
+        kind: 'tombstones',
+        count: (now, { whole }) => tombstones.count(now, whole.tripIds),
+        purge: (run, { whole }) => tombstones.purgeRows(run, whole.tripIds),
+      },
       {
         kind: 'trips',
-        count: (now) => trips.count(now),
-        purge: (run) => trips.purge(run),
+        count: (_now, { tripIds }) => trips.count(tripIds),
+        purge: (run, { tripIds }) => trips.purge(tripIds, run),
       },
       {
         kind: 'accounts',
-        count: (now) => accounts.count(now),
-        purge: (run) => accounts.purge(run),
+        count: (_now, plan) => accounts.count(plan),
+        purge: (run, plan) => accounts.purge(plan, run),
       },
       {
         kind: 'tombstones',
-        count: (now) => tombstones.count(now),
-        purge: (run) => tombstones.purge(run),
+        purge: (run, { whole }) => tombstones.purgeDocuments(run, whole.tripIds),
       },
-      ...(['sync_mutations', 'user_tokens'] as const).map((table) => ({
-        kind: table,
-        count: async (now: Date) => ({ rows: await expired.count(table, now) }),
-        purge: async (run: PurgeRun) => ({ rows: await expired.purge(table, run) }),
-      })),
     ]
   }
 
   async run(now: Date, run = new PurgeRun(now, this.clock)): Promise<void> {
     const { mode } = this.purgeSwitch
-    const counts: Record<string, object> = {}
-    const failedSteps: string[] = []
-    for (const step of this.steps) {
+    const plan = await this.planner.plan(now)
+    let counts: PurgeCounts = {}
+    const failedKinds = new Set<string>()
+    for (const { kind, count, purge } of this.steps) {
       try {
-        counts[step.kind] = await (mode === 'on' ? step.purge(run) : step.count(now))
+        const step = mode === 'on' ? await purge(run, plan) : await count?.(now, plan)
+        counts = addCounts(counts, { [kind]: { ...step } as PurgeCounts })
       } catch (error) {
-        failedSteps.push(step.kind)
+        failedKinds.add(kind)
         this.logger.error(
-          { job: this.name, kind: step.kind, failure: purgeFailure(error) },
+          { job: this.name, kind, failure: purgeFailure(error) },
           'a purge step failed'
         )
       }
@@ -82,8 +98,8 @@ export class DataPurgeJob implements ScheduledJob {
       { job: this.name, mode, counts },
       mode === 'on' ? 'data purged' : 'data due to be purged (nothing was deleted)'
     )
-    if (failedSteps.length > 0) {
-      throw new Error(`data:purge failed for: ${failedSteps.join(', ')}`)
+    if (failedKinds.size > 0) {
+      throw new Error(`data:purge failed for: ${[...failedKinds].join(', ')}`)
     }
   }
 }

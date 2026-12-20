@@ -1,9 +1,8 @@
 import { inject } from '@adonisjs/core'
 import { Logger } from '@adonisjs/core/logger'
 import db from '@adonisjs/lucid/services/db'
-import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { isTombstoneDue, tombstoneCutoff } from '#domain/data_retention'
-import { DocumentFiles } from '#services/purge/document_files'
+import { syncHorizon } from '#domain/data_retention'
+import { DocumentFiles } from '#services/document_files'
 import { purgeFailure } from '#services/purge/purge_failure'
 import type { PurgeRun } from '#services/purge/purge_run'
 import {
@@ -20,6 +19,15 @@ export interface TombstoneCounts {
   /** Files of due document tombstones, held ones included. */
   documentFiles: number
 }
+
+/**
+ * SQL: `t` is a tombstone past the horizon, and not inside a trip that goes
+ * as a whole (it cascades then). Takes `:cutoff` and `:trips`.
+ */
+const DUE = `t.deleted_at < :cutoff and t.trip_id <> all(cast(:trips as uuid[]))`
+
+/** SQL: a document whose bytes are in the store. */
+const HAS_FILE = 't.storage_key is not null'
 
 /** SQL: no row points at `alias`. */
 function unlinked(entry: TombstoneTable, alias: string): string {
@@ -58,6 +66,11 @@ function wouldGo(entry: TombstoneTable, alias: string): string {
  * device again, an expense without its payer among them. So a linked
  * tombstone is held until the link goes, at the latest with the trip. The
  * file of a deleted document does not wait for that: only its row does.
+ *
+ * Two passes: `purgeRows` takes everything that needs no storage;
+ * `purgeDocuments` the documents with a file and what only they held back.
+ * Nothing is locked while the storage works, and nothing needs to be: no
+ * request brings a tombstone back.
  */
 @inject()
 export class TombstonePurge {
@@ -66,71 +79,88 @@ export class TombstonePurge {
     private readonly logger: Logger
   ) {}
 
-  async count(now: Date): Promise<TombstoneCounts> {
-    const cutoff = tombstoneCutoff(now)
+  /** What both passes would do, without doing it. `wholeTrips` go as a whole and are left out. */
+  async count(now: Date, wholeTrips: string[]): Promise<TombstoneCounts> {
+    const due = { cutoff: syncHorizon(now), trips: wholeTrips }
     const tombstones: Record<string, number> = {}
     let held = 0
     for (const entry of TOMBSTONE_TABLES) {
       const { rows } = await db.rawQuery<{ rows: { due: string; going: string }[] }>(
         `select count(*) as due, count(*) filter (where ${wouldGo(entry, 't')}) as going
-         from ${entry.table} t where t.deleted_at < :cutoff`,
-        { cutoff }
+         from ${entry.table} t where ${DUE}`,
+        due
       )
       tombstones[entry.table] = Number(rows[0].going)
       held += Number(rows[0].due) - Number(rows[0].going)
     }
-    const [files] = (await db
-      .from('documents')
-      .where('deleted_at', '<', cutoff)
-      .whereNotNull('storage_key')
-      .count('* as count')) as { count: string }[]
-    return { tombstones, held, documentFiles: Number(files.count) }
+    const files = await db.rawQuery<{ rows: { count: string }[] }>(
+      `select count(*) as count from documents t where ${DUE} and ${HAS_FILE}`,
+      due
+    )
+    return { tombstones, held, documentFiles: Number(files.rows[0].count) }
   }
 
-  async purge(run: PurgeRun): Promise<TombstoneCounts & { failed: number }> {
+  /** First pass: every due tombstone that has no file and that no row points at. */
+  async purgeRows(
+    run: PurgeRun,
+    wholeTrips: string[]
+  ): Promise<{ tombstones: Record<string, number> }> {
     const tombstones: Record<string, number> = {}
-    let documentFiles = 0
-    let failed = 0
     for (const entry of TOMBSTONE_TABLES) {
-      if (entry.table === 'documents') {
-        const documents = await this.purgeDocuments(entry, run)
-        tombstones[entry.table] = documents.rows
-        documentFiles = documents.files
-        failed = documents.failed
-      } else {
-        tombstones[entry.table] = await this.purgeRows(entry, run)
-      }
+      tombstones[entry.table] = await this.purgeTable(entry, run, wholeTrips)
     }
-    return { tombstones, held: await this.countLinked(run.now), documentFiles, failed }
+    return { tombstones }
+  }
+
+  /** Second pass: documents with a file, then the rows they were the last to point at. */
+  async purgeDocuments(
+    run: PurgeRun,
+    wholeTrips: string[]
+  ): Promise<TombstoneCounts & { failed: number }> {
+    const documents = await this.purgeFiles(run, wholeTrips)
+    const tombstones: Record<string, number> = { documents: documents.rows }
+    const order = TOMBSTONE_TABLES.findIndex(({ table }) => table === 'documents')
+    for (const entry of TOMBSTONE_TABLES.slice(order + 1)) {
+      tombstones[entry.table] = await this.purgeTable(entry, run, wholeTrips)
+    }
+    const held = await this.countLinked(run.now, wholeTrips)
+    return { tombstones, held, documentFiles: documents.files, failed: documents.failed }
   }
 
   /** Due tombstones another row points at. */
-  private async countLinked(now: Date): Promise<number> {
+  private async countLinked(now: Date, wholeTrips: string[]): Promise<number> {
     let linked = 0
     for (const entry of TOMBSTONE_TABLES) {
       const { rows } = await db.rawQuery<{ rows: { count: string }[] }>(
-        `select count(*) as count from ${entry.table} t
-         where t.deleted_at < ? and not (${unlinked(entry, 't')})`,
-        [tombstoneCutoff(now)]
+        `select count(*) as count from ${entry.table} t where ${DUE} and not (${unlinked(entry, 't')})`,
+        { cutoff: syncHorizon(now), trips: wholeTrips }
       )
       linked += Number(rows[0].count)
     }
     return linked
   }
 
-  /** Bulk delete of one table, batch by batch. The inner select locks the rows it returns. */
-  private async purgeRows(entry: TombstoneTable, run: PurgeRun): Promise<number> {
+  /**
+   * Bulk delete of one table, batch by batch. The inner select locks the
+   * rows it returns and runs once (see `ExpiredRows.purge`).
+   */
+  private async purgeTable(
+    entry: TombstoneTable,
+    run: PurgeRun,
+    wholeTrips: string[]
+  ): Promise<number> {
     const { table, idColumn } = entry
+    const withoutFile = table === 'documents' ? `and not (${HAS_FILE})` : ''
     let deleted = 0
     while (deleted < run.limits.rowsPerRun && !run.outOfTime) {
       const size = Math.min(run.limits.rowsPerBatch, run.limits.rowsPerRun - deleted)
       const { rowCount } = await db.rawQuery<{ rowCount: number }>(
-        `delete from ${table} where ${idColumn} in (
+        `delete from ${table} where ${idColumn} = any(array(
            select t.${idColumn} from ${table} t
-           where t.deleted_at < ? and ${unlinked(entry, 't')}
-           limit ? for update skip locked
-         )`,
-        [tombstoneCutoff(run.now), size]
+           where ${DUE} ${withoutFile} and ${unlinked(entry, 't')}
+           limit :size for update skip locked
+         ))`,
+        { cutoff: syncHorizon(run.now), trips: wholeTrips, size }
       )
       deleted += rowCount
       if (rowCount < size) break
@@ -139,58 +169,40 @@ export class TombstonePurge {
   }
 
   /**
-   * Documents one at a time, file before row. Unlinked ones come first, so
+   * One document at a time, file before row. Unlinked ones come first, so
    * held ones (whose file is deleted again, a no-op) never use up the run.
    */
-  private async purgeDocuments(
-    entry: TombstoneTable,
-    run: PurgeRun
+  private async purgeFiles(
+    run: PurgeRun,
+    wholeTrips: string[]
   ): Promise<{ rows: number; files: number; failed: number }> {
     const result = { rows: 0, files: 0, failed: 0 }
-    const { rows } = await db.rawQuery<{ rows: { id: string }[] }>(
-      `select t.id from documents t where t.deleted_at < ?
+    const entry = tombstoneTable('documents')
+    const { rows } = await db.rawQuery<{ rows: { id: string; storage_key: string }[] }>(
+      `select t.id, t.storage_key from documents t where ${DUE} and ${HAS_FILE}
        order by (${unlinked(entry, 't')}) desc, t.deleted_at desc, t.id
-       limit ?`,
-      [tombstoneCutoff(run.now), run.limits.itemsPerRun]
+       limit :size`,
+      { cutoff: syncHorizon(run.now), trips: wholeTrips, size: run.limits.itemsPerRun }
     )
-    for (const { id } of rows) {
+    for (const document of rows) {
       if (run.outOfTime) break
+      if (!(await this.files.remove(document.storage_key))) {
+        result.failed += 1
+        continue
+      }
+      result.files += 1
       try {
-        const outcome = await db.transaction((trx) => this.purgeDocument(trx, entry, id, run.now))
-        if (outcome.failed) result.failed += 1
-        if (outcome.file) result.files += 1
-        if (outcome.row) result.rows += 1
+        const { rowCount } = await db.rawQuery<{ rowCount: number }>(
+          `delete from documents t
+           where t.id = ? and t.deleted_at is not null and ${unlinked(entry, 't')}`,
+          [document.id]
+        )
+        result.rows += rowCount
       } catch (error) {
         result.failed += 1
         this.logger.error({ failure: purgeFailure(error) }, 'a document could not be purged')
       }
     }
     return result
-  }
-
-  private async purgeDocument(
-    trx: TransactionClientContract,
-    entry: TombstoneTable,
-    id: string,
-    now: Date
-  ): Promise<{ file: boolean; row: boolean; failed: boolean }> {
-    const document = (await trx
-      .from('documents')
-      .where('id', id)
-      .forUpdate()
-      .select('storage_key', 'deleted_at')
-      .first()) as { storage_key: string | null; deleted_at: Date | null } | null
-    if (!document || !isTombstoneDue(document.deleted_at, now)) {
-      return { file: false, row: false, failed: false }
-    }
-    const hasFile = document.storage_key !== null
-    if (hasFile && !(await this.files.remove(document.storage_key!))) {
-      return { file: false, row: false, failed: true }
-    }
-    const { rowCount } = await trx.rawQuery<{ rowCount: number }>(
-      `delete from documents t where t.id = ? and ${unlinked(entry, 't')}`,
-      [id]
-    )
-    return { file: hasFile, row: rowCount > 0, failed: false }
   }
 }

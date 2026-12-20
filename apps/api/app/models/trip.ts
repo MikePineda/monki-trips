@@ -47,6 +47,10 @@ export default class Trip extends BaseModel {
   @column.dateTime()
   declare purgeAfter: DateTime | null
 
+  /** Set once `data:purge` claimed the trip: nothing brings it back. */
+  @column.dateTime()
+  declare purgeStartedAt: DateTime | null
+
   @column()
   declare fieldClock: Record<string, number>
 
@@ -80,6 +84,7 @@ export default class Trip extends BaseModel {
     trip.homeTz ??= 'UTC'
     trip.createdBy ??= null
     trip.purgeAfter ??= null
+    trip.purgeStartedAt ??= null
     trip.fieldClock ??= {}
     trip.deletedAt ??= null
     trip.updatedBy ??= null

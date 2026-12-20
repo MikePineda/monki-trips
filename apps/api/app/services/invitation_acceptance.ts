@@ -65,6 +65,15 @@ export class InvitationAcceptance {
     }
     const now = DateTime.fromJSDate(this.clock.now())
     const join = async (trx: TransactionClientContract) => {
+      // Shared lock: a deletion or a purge of the trip comes before (404) or after, never in between.
+      const live = await trx
+        .from('trips')
+        .where('id', invitation.tripId)
+        .whereNull('deleted_at')
+        .forShare()
+        .select('id')
+        .first()
+      if (!live) throw new ApiException('E_ROW_NOT_FOUND')
       const claimed = await trx
         .from('trip_invitations')
         .where('id', invitation.id)

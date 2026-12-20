@@ -83,32 +83,50 @@ export class TripMembership {
 
   /**
    * The account's live memberships, in live and deleted trips alike, each
-   * with how many other people are live members. This query is the one
-   * definition of "other member" the account deletion rules use: a
-   * soft-deleted membership is not a member.
+   * with how many other people are live members.
    */
-  async ownershipOf(
-    userId: string,
-    client: QueryClientContract | TransactionClientContract = db.connection()
-  ): Promise<OwnedMembership[]> {
-    const { rows } = await client.rawQuery<{
-      rows: { trip_id: string; role: TripMemberRole; others: string }[]
-    }>(
-      `select mine.trip_id, mine.role,
-              (select count(*) from trip_members other
-               where other.trip_id = mine.trip_id
-                 and other.user_id <> mine.user_id
-                 and other.deleted_at is null) as others
-       from trip_members mine
-       where mine.user_id = ? and mine.deleted_at is null
-       order by mine.joined_at desc, mine.trip_id`,
-      [userId]
-    )
+  async ownershipOf(userId: string): Promise<OwnedMembership[]> {
+    const rows = await this.liveMemberships([userId], db.connection())
     return rows.map((row) => ({
       tripId: row.trip_id,
       role: row.role,
-      otherMemberCount: Number(row.others),
+      otherMemberCount: row.others.length,
     }))
+  }
+
+  /** The trips each of these accounts owns, live and deleted alike, with their other live members. */
+  async ownedTripsOf(
+    userIds: string[],
+    client: QueryClientContract | TransactionClientContract = db.connection()
+  ): Promise<{ userId: string; tripId: string; otherMemberIds: string[] }[]> {
+    const rows = await this.liveMemberships(userIds, client)
+    return rows
+      .filter((row) => row.role === 'owner')
+      .map((row) => ({ userId: row.user_id, tripId: row.trip_id, otherMemberIds: row.others }))
+  }
+
+  /**
+   * The one definition of "other member" the account deletion rules use: a
+   * soft-deleted membership is not a member.
+   */
+  private async liveMemberships(
+    userIds: string[],
+    client: QueryClientContract | TransactionClientContract
+  ): Promise<{ user_id: string; trip_id: string; role: TripMemberRole; others: string[] }[]> {
+    const { rows } = await client.rawQuery<{
+      rows: { user_id: string; trip_id: string; role: TripMemberRole; others: string[] }[]
+    }>(
+      `select mine.user_id, mine.trip_id, mine.role,
+              array(select other.user_id::text from trip_members other
+                    where other.trip_id = mine.trip_id
+                      and other.user_id <> mine.user_id
+                      and other.deleted_at is null) as others
+       from trip_members mine
+       where mine.user_id = any(?::uuid[]) and mine.deleted_at is null
+       order by mine.joined_at desc, mine.trip_id`,
+      [userIds]
+    )
+    return rows
   }
 
   /** Deleted trips the person owns and can still restore at `now`, newest deletion first. */
@@ -116,6 +134,7 @@ export class TripMembership {
     return Trip.query()
       .whereNotNull('deleted_at')
       .where('purge_after', '>', now)
+      .whereNull('purge_started_at')
       .whereHas('members', (members) =>
         members.where('user_id', user.id).where('role', 'owner').whereNull('deleted_at')
       )

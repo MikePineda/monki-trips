@@ -58,6 +58,10 @@ export default class User extends compose(BaseModel, AuthFinder) {
   @column.dateTime()
   declare deletionScheduledAt: DateTime | null
 
+  /** Set once `data:purge` claimed the account: it no longer exists for anyone. */
+  @column.dateTime({ serializeAs: null })
+  declare purgeStartedAt: DateTime | null
+
   @column.dateTime()
   declare lastLoginAt: DateTime | null
 
@@ -85,6 +89,7 @@ export default class User extends compose(BaseModel, AuthFinder) {
     user.plan ??= 'free'
     user.emailVerifiedAt ??= null
     user.deletionScheduledAt ??= null
+    user.purgeStartedAt ??= null
     user.lastLoginAt ??= null
   }
 

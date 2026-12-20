@@ -6,9 +6,6 @@ import { SYNC_PURGE_HORIZON_DAYS } from '@monkitrips/shared'
  * ask the `is...Due` functions again on the locked row.
  */
 
-/** How long the idempotency log of `POST /sync/push` is kept. */
-export const SYNC_MUTATION_DAYS = 30
-
 /** A push subscription with this many failed sends is a candidate for removal... */
 export const PUSH_FAILURE_LIMIT = 5
 
@@ -21,14 +18,15 @@ function daysBefore(now: Date, days: number): Date {
   return new Date(now.getTime() - days * DAY_MS)
 }
 
-/** Tombstones with `deleted_at` before this are due: every device that missed them resyncs in full. */
-export function tombstoneCutoff(now: Date): Date {
+/**
+ * The one line between what sync still knows and what it has forgotten.
+ * Tombstones (`deleted_at`) and the idempotency log of `POST /sync/push`
+ * (`created_at`) before it are due; a pull cursor older than it starts over;
+ * and a change made before it creates no row, since the tombstone that
+ * would refuse it may be gone.
+ */
+export function syncHorizon(now: Date): Date {
   return daysBefore(now, SYNC_PURGE_HORIZON_DAYS)
-}
-
-/** `sync_mutations` rows created before this are due. */
-export function syncMutationCutoff(now: Date): Date {
-  return daysBefore(now, SYNC_MUTATION_DAYS)
 }
 
 /** Failing push subscriptions last used (or created) before this are due. */
@@ -36,22 +34,34 @@ export function pushIdleCutoff(now: Date): Date {
   return daysBefore(now, PUSH_IDLE_DAYS)
 }
 
-/** A trip is due once it is deleted and its restore window has ended. */
-export function isTripDue(
-  trip: { deletedAt: Date | null; purgeAfter: Date | null },
-  now: Date
-): boolean {
+export interface TripDates {
+  deletedAt: Date | null
+  purgeAfter: Date | null
+  /** When a purge claimed it; null while it can still be kept. */
+  purgeStartedAt: Date | null
+}
+
+/** A trip is due once it is deleted and its restore window has ended, or once a purge claimed it. */
+export function isTripDue(trip: TripDates, now: Date): boolean {
+  if (trip.purgeStartedAt) return true
   if (!trip.deletedAt || !trip.purgeAfter) return false
   return trip.purgeAfter.getTime() <= now.getTime()
 }
 
-/** `deletionScheduledAt` already is the deadline (request + grace): no days are added here. */
-export function isAccountDue(account: { deletionScheduledAt: Date | null }, now: Date): boolean {
-  if (!account.deletionScheduledAt) return false
-  return account.deletionScheduledAt.getTime() <= now.getTime()
+/** Whether the trip can come back: until its deadline, whether or not the purge has run. */
+export function isTripRestorable(trip: TripDates, now: Date): boolean {
+  return !isTripDue(trip, now)
 }
 
-/** Whether a soft-deleted row is past the sync horizon. A live row never is. */
-export function isTombstoneDue(deletedAt: Date | null, now: Date): boolean {
-  return deletedAt !== null && deletedAt.getTime() < tombstoneCutoff(now).getTime()
+/**
+ * `deletionScheduledAt` already is the deadline (request + grace): no days
+ * are added here. An account a purge claimed is due whatever it says.
+ */
+export function isAccountDue(
+  account: { deletionScheduledAt: Date | null; purgeStartedAt: Date | null },
+  now: Date
+): boolean {
+  if (account.purgeStartedAt) return true
+  if (!account.deletionScheduledAt) return false
+  return account.deletionScheduledAt.getTime() <= now.getTime()
 }

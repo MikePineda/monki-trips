@@ -84,14 +84,14 @@ export default class ProfileController {
 
   /**
    * Cancels a scheduled deletion (the person signed in again during the
-   * grace period). The row is locked and read again: a purge of this account
-   * in progress finishes first, and then there is no account to keep (401).
+   * grace period). The row is locked and read again: once a purge claimed
+   * the account its data is going, and there is no account to keep (401).
    */
   async restore(ctx: HttpContext): Promise<ApiEnvelope<UserProfile>> {
     const { id } = ctx.auth.use('web').getUserOrFail()
     const user = await db.transaction(async (trx) => {
       const fresh = await User.query({ client: trx }).where('id', id).forUpdate().first()
-      if (!fresh) throw new ApiException('E_UNAUTHORIZED')
+      if (!fresh || fresh.purgeStartedAt) throw new ApiException('E_UNAUTHORIZED')
       if (!fresh.deletionScheduledAt) throw new ApiException('E_DELETION_NOT_SCHEDULED')
       fresh.deletionScheduledAt = null
       await fresh.save()
