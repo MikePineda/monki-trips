@@ -1,15 +1,16 @@
 import 'fake-indexeddb/auto'
 import { EnvironmentInjector, createEnvironmentInjector } from '@angular/core'
 import { TestBed } from '@angular/core/testing'
-import type { SyncMutation, SyncMutationResult } from '@monkitrips/shared'
 import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
 import {
+  RecordingSyncNotifier,
   TestClock,
   freshOfflineDb,
   provideOfflineTesting,
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
-import type { ApiClient } from '../api/api'
+import { SlowSyncServer, type HeldPush } from '../../../testing/slow-sync-server'
+import { ApiFailure } from '../api/api-failure'
 import { RealSyncApi } from '../api/real-sync-api'
 import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
@@ -18,62 +19,12 @@ import { SEND_LEASE_MS, leaseEnd } from './outbox-queue'
 import { OutboxStore } from './outbox.store'
 import { SyncService } from './sync.service'
 
-/**
- * The server's side of a push: it applies a mutation once, never brings a
- * deleted row back, and answers `E_ROW_DELETED` to the deletion of a row it
- * has no trace of. A request may take its time to get there.
- */
-class SlowServer {
-  readonly rows = new Map<string, 'live' | 'deleted'>()
-  /** What was answered, in order. */
-  readonly log: string[] = []
-  private readonly applied = new Set<string>()
-  private slow: { arrive: Promise<unknown>; sent: () => void } | undefined
-
-  /** The next push travels until `release`; `sent` tells when it left. */
-  slowNext() {
-    let release!: () => void
-    const arrive = new Promise<void>((done) => (release = done))
-    const sent = new Promise<void>((done) => (this.slow = { arrive, sent: done }))
-    return { sent, release }
-  }
-
-  readonly loader = async () =>
-    ({
-      request: async (route: string, options: { body: { mutations: SyncMutation[] } }) => {
-        if (route === 'sync.pull') {
-          return { data: { cursor: 'c', hasMore: false, changes: [] } }
-        }
-        const slow = this.slow
-        this.slow = undefined
-        slow?.sent()
-        await slow?.arrive
-        return { data: { results: options.body.mutations.map((one) => this.answer(one)) } }
-      },
-    }) as unknown as ApiClient
-
-  private answer({ mutationId, op, id }: SyncMutation): SyncMutationResult {
-    const row = this.rows.get(id)
-    const deleted = { code: 'E_ROW_DELETED', message: 'deleted' }
-    let result: SyncMutationResult = { mutationId, status: 'applied' }
-    if (this.applied.has(mutationId)) {
-      result = { mutationId, status: 'duplicate' }
-    } else if (op === 'delete' ? row === undefined : row === 'deleted') {
-      result = { mutationId, status: 'rejected', error: deleted }
-    } else {
-      this.applied.add(mutationId)
-      this.rows.set(id, op === 'delete' ? 'deleted' : 'live')
-    }
-    this.log.push(`${op}:${result.status}`)
-    return result
-  }
-}
-
 /** Two tabs of the app share one outbox; each has its own sync loop, past its boot. */
 describe('two tabs sending the same outbox', () => {
   let db: MonkiTripsDb
   let clock: TestClock
-  let server: SlowServer
+  let server: SlowSyncServer
+  let notifier: RecordingSyncNotifier
   let a: { sync: SyncService; outbox: OutboxStore }
   let b: { sync: SyncService; outbox: OutboxStore }
 
@@ -81,9 +32,15 @@ describe('two tabs sending the same outbox', () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     db = freshOfflineDb()
     clock = new TestClock()
-    server = new SlowServer()
+    server = new SlowSyncServer()
+    notifier = new RecordingSyncNotifier()
     TestBed.configureTestingModule({
-      providers: provideOfflineTesting({ db, clock, api: new RealSyncApi(server.loader) }),
+      providers: provideOfflineTesting({
+        db,
+        clock,
+        notifier,
+        api: new RealSyncApi(server.loader),
+      }),
     })
     await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
     a = tab()
@@ -217,10 +174,104 @@ describe('two tabs sending the same outbox', () => {
     expect(server.rows.get('k1')).toBe('deleted')
 
     release()
-    await pushing.catch(() => undefined)
+    await pushing
 
     expect(server.log).toEqual(['upsert:applied', 'delete:applied', 'upsert:duplicate'])
     expect(server.rows.get('k1')).toBe('deleted')
     expect(await db.outbox.count()).toBe(0)
+  })
+  describe('when a tab wakes up after another one took its change over', () => {
+    const TIMED_OUT = new ApiFailure({ kind: 'network', message: 'Timed out' })
+
+    /** B sent the creation and slept past its lease; A is sending it again. */
+    async function takenOver(hold: () => HeldPush) {
+      await a.sync.pull()
+      server.pulls.length = 0
+      const { id } = await b.outbox.enqueueMutation(db, 't1', change('upsert'))
+      const late = hold()
+      const pushingB = b.sync.push()
+      await late.sent
+      clock.advance(SEND_LEASE_MS)
+      const current = server.slowAnswerNext()
+      const pushingA = a.sync.push()
+      await current.sent
+      return { id, late, pushingB, current, pushingA, claim: await db.outbox.get(id) }
+    }
+
+    it('its timeout leaves the other one sending, with no backoff', async () => {
+      const { id, late, pushingB, current, pushingA, claim } = await takenOver(() =>
+        server.slowNext()
+      )
+
+      late.fail(TIMED_OUT)
+      await pushingB
+
+      expect(claim).toMatchObject({ state: 'syncing', sentAt: clock.now, attempts: 0 })
+      expect(await db.outbox.get(id)).toEqual(claim)
+      current.release()
+      await pushingA
+      expect(server.log).toEqual(['upsert:applied'])
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('its timeout says nothing when the other one is done already', async () => {
+      const { late, pushingB, current, pushingA } = await takenOver(() => server.slowNext())
+      current.release()
+      await pushingA
+
+      late.fail(TIMED_OUT)
+
+      await expect(pushingB).resolves.toBeUndefined()
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('its late "applied" leaves the change to the other one, whose "duplicate" reads every row again', async () => {
+      const { id, late, pushingB, current, pushingA, claim } = await takenOver(() =>
+        server.slowAnswerNext()
+      )
+
+      late.release()
+      await pushingB
+      expect(await db.outbox.get(id)).toEqual(claim)
+      expect(server.pulls).not.toContain(null)
+
+      current.release()
+      await pushingA
+      expect(server.log).toEqual(['upsert:applied', 'upsert:duplicate'])
+      expect(await db.outbox.count()).toBe(0)
+      expect(server.pulls).toContain(null)
+    })
+
+    it('its late refusal leaves the decision to the answer the other one gets', async () => {
+      server.refuseWith = 'E_VALIDATION'
+      const { id, late, pushingB, current, pushingA, claim } = await takenOver(() =>
+        server.slowAnswerNext()
+      )
+
+      late.release()
+      await pushingB
+      expect(await db.outbox.get(id)).toEqual(claim)
+
+      current.release()
+      await pushingA
+      expect(await db.outbox.get(id)).toMatchObject({ state: 'failed', error: 'Refused' })
+    })
+
+    it('a row somebody deleted meanwhile is told to the person once', async () => {
+      server.rows.set('k1', 'deleted')
+      const { id, late, pushingB, current, pushingA, claim } = await takenOver(() =>
+        server.slowAnswerNext()
+      )
+
+      late.release()
+      await pushingB
+      expect(await db.outbox.get(id)).toEqual(claim)
+      expect(notifier.conflicts).toBe(0)
+
+      current.release()
+      await pushingA
+      expect(await db.outbox.count()).toBe(0)
+      expect(notifier.conflicts).toBe(1)
+    })
   })
 })

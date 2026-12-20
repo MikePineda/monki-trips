@@ -201,7 +201,9 @@ export class OutboxStore {
   /**
    * `nextToSend`, already marked `syncing`: in one step, so two tabs never
    * take the same entry, nor two of one row. Entries a killed tab left
-   * `syncing` come back first, once their lease is over.
+   * `syncing` come back first, once their lease is over. Its `sentAt` is the
+   * claim: whoever settles the answer says it, as another tab may have taken
+   * the entry over meanwhile.
    */
   async claimNext(): Promise<OutboxRecord | undefined> {
     const db = await this.database
@@ -216,8 +218,13 @@ export class OutboxStore {
       if (next) {
         await this.applyMove(db, next, 'send', {})
       }
-      return next
+      return next && db.outbox.get(next.id)
     })
+  }
+
+  /** Whether `claimed` is still being sent under that claim, read in the caller's transaction. */
+  async holdsClaim(db: MonkiTripsDb, claimed: OutboxRecord): Promise<boolean> {
+    return isClaim(await db.outbox.get(claimed.id), claimed.sentAt)
   }
 
   markSyncing(id: string): Promise<void> {
@@ -276,25 +283,33 @@ export class OutboxStore {
     }
   }
 
-  /** The server refused it (4xx): kept as failed with the server's message. */
-  reject(id: string, message: string): Promise<void> {
-    return this.move(id, 'rejected', { error: message })
+  /**
+   * The server refused it (4xx): kept as failed with the server's message.
+   * With a `claim`, here and below, nothing happens once it is over.
+   */
+  reject(id: string, message: string, claim?: string): Promise<void> {
+    return this.move(id, 'rejected', { error: message }, claim)
   }
 
   /** No answer (network error, 5xx): back to pending after a backoff. */
-  scheduleRetry(id: string): Promise<void> {
-    return this.move(id, 'reset', (entry) => ({
-      attempts: entry.attempts + 1,
-      nextAttemptAt: new Date(Date.parse(this.clock()) + backoffMs(entry.attempts)).toISOString(),
-    }))
+  scheduleRetry(id: string, claim?: string): Promise<void> {
+    return this.move(
+      id,
+      'reset',
+      (entry) => ({
+        attempts: entry.attempts + 1,
+        nextAttemptAt: new Date(Date.parse(this.clock()) + backoffMs(entry.attempts)).toISOString(),
+      }),
+      claim
+    )
   }
 
   /**
    * No answer to a push that was only a try (the pull before it had failed):
    * back to pending as it was, so the next sync sends it without a wait.
    */
-  putBack(id: string): Promise<void> {
-    return this.move(id, 'reset')
+  putBack(id: string, claim?: string): Promise<void> {
+    return this.move(id, 'reset', {}, claim)
   }
 
   /** Pending entries that wait out a backoff may go now: a new session started. */
@@ -349,19 +364,24 @@ export class OutboxStore {
   private async move(
     id: string,
     event: OutboxEvent,
-    changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {}
+    changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {},
+    claim?: string
   ): Promise<void> {
-    await this.moveIn(await this.database, id, event, changes)
+    await this.moveIn(await this.database, id, event, changes, claim)
   }
 
   private async moveIn(
     db: MonkiTripsDb,
     id: string,
     event: OutboxEvent,
-    changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {}
+    changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {},
+    claim?: string
   ): Promise<void> {
     await db.transaction('rw', db.outbox, async () => {
       const entry = await db.outbox.get(id)
+      if (claim !== undefined && !isClaim(entry, claim)) {
+        return
+      }
       if (!entry) {
         throw new Error(`Outbox entry not found: ${id}`)
       }
@@ -389,6 +409,11 @@ export class OutboxStore {
       await db.outbox.put({ ...entry, ...changes, state, sentAt })
     }
   }
+}
+
+/** Whether the entry is being sent, and since `claim`. */
+function isClaim(entry: OutboxRecord | undefined, claim: string | undefined): boolean {
+  return entry?.state === 'syncing' && entry.sentAt === claim
 }
 
 /** What waits or is being sent, oldest first. */

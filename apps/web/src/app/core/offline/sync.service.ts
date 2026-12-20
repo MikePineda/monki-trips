@@ -471,16 +471,21 @@ export class SyncService {
   }
 
   /** No answer: it waits out a backoff, unless it was sent as a try only. */
-  private async unanswered(id: string, tried: boolean): Promise<void> {
+  private async unanswered({ id, sentAt }: OutboxRecord, tried: boolean): Promise<void> {
     if (tried) {
       this.putBack = true
-      await this.outbox.putBack(id)
+      await this.outbox.putBack(id, sentAt)
     } else {
-      await this.outbox.scheduleRetry(id)
+      await this.outbox.scheduleRetry(id, sentAt)
     }
   }
 
-  /** Sends one mutation, claimed already; false when there was no answer (retry later). */
+  /**
+   * Sends one mutation, claimed already; false when there was no answer
+   * (retry later). An answer that comes after another tab took the entry
+   * over settles nothing: that tab gets its own, a `duplicate` when this one
+   * had landed, and reads every row again for it.
+   */
   private async send(mutation: OutboxRecord): Promise<boolean> {
     const tried = this.trying
     let result: SyncPushResult
@@ -489,7 +494,7 @@ export class SyncService {
     } catch (error) {
       const staleToken = error instanceof ApiFailure && error.is('E_BAD_CSRF_TOKEN')
       // The server is there: with a new token the change goes at the end of its first backoff.
-      await this.unanswered(mutation.id, tried && !staleToken)
+      await this.unanswered(mutation, tried && !staleToken)
       if (staleToken) {
         // What a push of an expired session gets: a pull renews the token, or gets the 401.
         await this.trigger(() => this.pull())
@@ -499,8 +504,14 @@ export class SyncService {
     const rejected = result.rejected.find((entry) => entry.id === mutation.id)
     const conflict = result.conflicts.find((entry) => entry.id === mutation.id)
     const db = await this.database
+    /** Whether the answer still counts; read in the transaction that settles it. */
+    let current = true
     if (result.accepted.includes(mutation.id)) {
       await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
+        current = await this.outbox.holdsClaim(db, mutation)
+        if (!current) {
+          return
+        }
         await this.outbox.supersedeIn(db, mutation.id)
         await this.outbox.acknowledgeIn(db, mutation.id)
         await dropDeletedRow(db, mutation)
@@ -511,24 +522,32 @@ export class SyncService {
         }
       })
     } else if (rejected) {
-      await this.outbox.reject(mutation.id, rejected.message)
+      await this.outbox.reject(mutation.id, rejected.message, mutation.sentAt)
       // The row shows "needs attention" until the person decides.
       await settleSyncState(db, mutation)
     } else if (conflict) {
       await db.transaction('rw', serverChangeTables(db), async () => {
+        current = await this.outbox.holdsClaim(db, mutation)
+        if (!current) {
+          return
+        }
         if (!conflict.serverRow.deleted) {
           await this.outbox.supersedeIn(db, mutation.id)
         }
         await this.outbox.acknowledgeIn(db, mutation.id)
         await applyServerChange(db, conflict.serverRow, await this.outbox.unsettledByRow(db))
       })
-      this.notifier.conflictResolved()
+      if (current) {
+        this.notifier.conflictResolved()
+      }
     } else {
       // An answer that does not mention the mutation counts as no answer.
-      await this.unanswered(mutation.id, tried)
+      await this.unanswered(mutation, tried)
       return false
     }
-    await this.adoptServerShares(result.expenseShares ?? [])
+    if (current) {
+      await this.adoptServerShares(result.expenseShares ?? [])
+    }
     return true
   }
 
