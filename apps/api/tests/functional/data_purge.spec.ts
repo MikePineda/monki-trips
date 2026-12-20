@@ -1269,6 +1269,39 @@ test.group('Data purge | sync', (group) => {
     assert.isFalse(await exists('stops', stop.id))
   })
 
+  test('deleting a purged row answers the same as for an id that never existed or was purged elsewhere', async ({
+    client,
+    assert,
+  }) => {
+    const user = await makeUser()
+    const other = await makeUser()
+    const trip = await makeTrip(user)
+    const otherTrip = await makeTrip(other)
+    const changedAt = NOW.toISOString()
+    const mine = mutation(trip.id, 'stop', { name: 'Harbour Town' }, { changedAt })
+    const theirs = mutation(otherTrip.id, 'stop', { name: 'Harbour City' }, { changedAt })
+    await pushApplied(client, user, mine)
+    await pushApplied(client, other, theirs)
+    await db.from('stops').whereIn('id', [mine.id, theirs.id]).update({ deleted_at: OLD })
+    await runDataPurge(NOW)
+    assert.isFalse(await exists('stops', mine.id))
+    assert.isFalse(await exists('stops', theirs.id))
+
+    const answers = []
+    for (const id of [mine.id, theirs.id, randomUUID()]) {
+      const { mutationId, ...answer } = await pushOne(
+        client,
+        user,
+        mutation(trip.id, 'stop', {}, { id, op: 'delete' })
+      )
+      answers.push(answer)
+    }
+
+    assert.equal(answers[0].error?.code, 'E_ROW_DELETED')
+    assert.deepEqual(answers[1], answers[0])
+    assert.deepEqual(answers[2], answers[0])
+  })
+
   test('when an account goes, its travellers in shared trips reach the other devices unlinked', async ({
     client,
     assert,

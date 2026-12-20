@@ -47,8 +47,9 @@ export interface ApplyWithinOptions {
  *    `E_ROW_NOT_FOUND` (never 403: the trip does not exist for them);
  * 3. `changes` pass the entity's validator, else `E_VALIDATION_ERROR`;
  * 4. a row id that lives in another trip answers `E_ROW_NOT_FOUND`, a
- *    tombstone answers `E_ROW_DELETED`, and so does an edit of a row the
- *    server had (`existing`) and purged; a creation from before the sync
+ *    tombstone answers `E_ROW_DELETED`, and so do an edit of a row the
+ *    server had (`existing`) and purged and a deletion of a row with no
+ *    trace left; a creation from before the sync
  *    horizon answers `E_CHANGE_TOO_OLD` until the person asks again;
  *    owner-only fields answer `E_TRIP_ROLE`;
  * 5. field-level last-write-wins decides what applies (`partial` when a
@@ -314,7 +315,10 @@ export class MutationApplier {
     ctx: DeriveContext,
     i18n: I18n
   ): Promise<SyncMutationResult> {
-    if (!current) throw MutationRejected.code(i18n, 'E_ROW_NOT_FOUND')
+    if (!current) {
+      // Purged with its tombstone, or never here: nobody can tell which, and the answer does not try.
+      throw MutationRejected.code(i18n, spec.deletable ? 'E_ROW_DELETED' : 'E_ROW_NOT_FOUND')
+    }
     if (!spec.deletable)
       throw MutationRejected.code(i18n, 'E_BAD_REQUEST', rowToWire(spec, current))
     if (current.deleted_at) {
