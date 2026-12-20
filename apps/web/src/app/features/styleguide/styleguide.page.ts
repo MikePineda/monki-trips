@@ -17,6 +17,7 @@ import { MkBannerComponent } from '../../shared/ui/banner/banner.component'
 import { MkButtonComponent } from '../../shared/ui/button/button.component'
 import { MkChatMessageComponent } from '../../shared/ui/chat/chat-message.component'
 import { MkChipComponent } from '../../shared/ui/chip/chip.component'
+import { MkConnectionIndicatorComponent } from '../../shared/ui/connection-status/connection-indicator.component'
 import { MkConnectionStatusComponent } from '../../shared/ui/connection-status/connection-status.component'
 import { MkEmptyStateComponent } from '../../shared/ui/empty-state/empty-state.component'
 import { MkFabComponent } from '../../shared/ui/fab/fab.component'
@@ -70,7 +71,7 @@ import { SampleSheet } from './sample.sheet'
 import { provideStyleguideI18n } from './styleguide-i18n'
 import { provideShellI18n } from '../../layouts/shell/shell-i18n'
 
-const CONNECTION_SAMPLES: readonly ConnectionStatus[] = [
+const CONNECTION_SAMPLES: readonly [ConnectionStatus, ...ConnectionStatus[]] = [
   { state: 'failed', count: 1 },
   { state: 'offline', count: 2 },
   { state: 'syncing', count: 3 },
@@ -117,6 +118,7 @@ const MASCOT_SIZES: readonly MascotSize[] = ['sm', 'md', 'lg']
     MkProgressComponent,
     MkTabBarComponent,
     MkFabComponent,
+    MkConnectionIndicatorComponent,
     MkConnectionStatusComponent,
     MkEmptyStateComponent,
     MkShowCardComponent,
@@ -581,6 +583,13 @@ const MASCOT_SIZES: readonly MascotSize[] = ['sm', 'md', 'lg']
                   <mk-connection-status [status]="sample" />
                 }
               </mk-stack>
+            </mk-section>
+
+            <mk-section
+              [eyebrow]="'styleguide.components.connectionIndicator' | transloco"
+              data-testid="styleguide.connectionIndicator"
+            >
+              <mk-connection-indicator [status]="connectionSamples[0]" />
             </mk-section>
 
             <mk-section

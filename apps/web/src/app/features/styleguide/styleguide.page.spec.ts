@@ -86,6 +86,7 @@ describe('StyleguidePage', () => {
     expect(section('tab-bar').querySelectorAll('mk-tab-bar a')).toHaveLength(5)
     expect(section('fab').querySelector('[mk-fab]')?.getAttribute('data-placement')).toBe('static')
     expect(section('connection').querySelectorAll('mk-connection-status')).toHaveLength(5)
+    expect(section('connectionIndicator').querySelector('mk-connection-indicator')).not.toBeNull()
     expect(section('empty').querySelectorAll('mk-empty-state')).toHaveLength(3)
     expect(section('skeleton').querySelector('mk-skeleton')).not.toBeNull()
     expect(section('keypad').querySelectorAll('mk-keypad button')).toHaveLength(12)

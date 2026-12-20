@@ -62,6 +62,7 @@
     "tabBar": "Barra de pestañas",
     "fab": "Gasto rápido",
     "connection": "Estado de conexión",
+    "connectionIndicator": "Estado de conexión que pide una decisión",
     "empty": "Estados vacíos",
     "skeleton": "Esqueleto",
     "keypad": "Teclado",

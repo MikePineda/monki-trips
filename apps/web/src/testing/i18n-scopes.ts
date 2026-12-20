@@ -19,6 +19,8 @@ import settingsEn from '../app/features/settings/i18n/en.json'
 import settingsEs from '../app/features/settings/i18n/es.json'
 import styleguideEn from '../app/features/styleguide/i18n/en.json'
 import styleguideEs from '../app/features/styleguide/i18n/es.json'
+import pendingEn from '../app/features/pending/i18n/en.json'
+import pendingEs from '../app/features/pending/i18n/es.json'
 import phrasesEn from '../app/features/phrases/i18n/en.json'
 import phrasesEs from '../app/features/phrases/i18n/es.json'
 import planEn from '../app/features/plan/i18n/en.json'
@@ -66,6 +68,7 @@ export const SCOPE_CATALOGUES = {
   money: { en: moneyEn, es: moneyEs },
   offline: { en: offlineEn, es: offlineEs },
   passport: { en: passportEn, es: passportEs },
+  pending: { en: pendingEn, es: pendingEs },
   phrases: { en: phrasesEn, es: phrasesEs },
   plan: { en: planEn, es: planEs },
   recap: { en: recapEn, es: recapEs },

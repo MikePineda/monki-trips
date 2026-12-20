@@ -62,6 +62,7 @@
     "tabBar": "Tab bar",
     "fab": "Quick expense",
     "connection": "Connection status",
+    "connectionIndicator": "Connection status that asks for a decision",
     "empty": "Empty states",
     "skeleton": "Skeleton",
     "keypad": "Keypad",

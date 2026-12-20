@@ -1,0 +1,45 @@
+{
+  "title": "Pending",
+  "intro": "These changes are saved on this device, but the server refused them.",
+  "offline": "No connection. A retry is sent when you are back online; discarding has to wait until then.",
+  "entity": {
+    "trip": "Trip",
+    "traveller": "Traveller",
+    "stop": "Stop",
+    "event": "Event",
+    "segment": "Leg",
+    "seat": "Seat",
+    "document": "Document",
+    "task": "Task",
+    "budget_category": "Budget category",
+    "expense": "Expense",
+    "expense_share": "Expense split",
+    "emergency": "Emergency info",
+    "other": "Change"
+  },
+  "op": {
+    "upsert": "Change",
+    "delete": "Deletion"
+  },
+  "category": {
+    "accommodation": "Accommodation",
+    "transport": "Transport",
+    "food": "Food",
+    "activities": "Activities",
+    "shopping": "Shopping",
+    "other": "Other"
+  },
+  "noMessage": "The server gave no reason.",
+  "open": "Open",
+  "openLabel": "Open: {{name}}",
+  "retry": "Retry",
+  "retryLabel": "Retry: {{name}}",
+  "discard": "Discard",
+  "discardLabel": "Discard: {{name}}",
+  "confirm": {
+    "title": "Discard this change?",
+    "body": "“{{name}}” goes back to the version on the server. If the server never had it, it leaves this device.",
+    "action": "Discard"
+  },
+  "discardFailed": "The server did not answer, so nothing was discarded. Try again."
+}
