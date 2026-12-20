@@ -8,6 +8,7 @@ import { mockAssistantConversation } from '../assistant-mock.ts'
 import { seedDepartureTrip } from '../departure-trip.ts'
 import { expect, test } from '../fixtures.ts'
 import { seedNarrowTrip, type NarrowTrip } from '../narrow-trip.ts'
+import { openPendingSheet, refuseEventChange } from '../refused-change.ts'
 import { signIn } from '../sign-in.ts'
 
 /**
@@ -21,8 +22,9 @@ import { signIn } from '../sign-in.ts'
  * hours, upcoming reminders) stays inside the screen too, and so do the
  * Balances segment of a split trip (long names, four-digit nets, the
  * "Mark as settled" buttons), the trip history, the passport, its map and
- * the trip recap with long place names, and Kiko's chat with an open
- * proposal, its composer above the tab bar.
+ * the trip recap with long place names, Kiko's chat with an open
+ * proposal, its composer above the tab bar, and the Pending sheet with a
+ * long title.
  *
  * With E2E_SCREENSHOTS=1 it also writes the 390 × 844 screenshots of the
  * Money tab and Where we sleep, light and dark, to e2e/screenshots/money/
@@ -358,6 +360,40 @@ test.describe('J05c trip screens on a narrow phone', () => {
     const composer = (await page.getByTestId('assistant.composer').boundingBox())!
     const accept = (await page.getByTestId('assistant.proposal.accept').boundingBox())!
     expect(accept.y + accept.height).toBeLessThanOrEqual(composer.y)
+  })
+
+  test('the Pending sheet keeps a refused change with a long title and its buttons inside the screen', async ({
+    page,
+  }) => {
+    const eventId = randomUUID()
+    const arrange = await ApiSession.signIn(solo)
+    try {
+      await arrange.push(trip.tripId, [
+        {
+          entity: 'event',
+          id: eventId,
+          changes: {
+            kind: 'tour',
+            title: 'Sunrise walk around The-Long-Lagoon-Of-Seven-Bridges-And-Back-Again',
+          },
+        },
+      ])
+    } finally {
+      await arrange.dispose()
+    }
+
+    await signIn(page, solo)
+    await refuseEventChange(page, trip.tripId, eventId)
+    expect(await overflowing(page), 'header').toEqual([])
+    const sheet = await openPendingSheet(page)
+    await expect(sheet.getByTestId('pending.item')).toContainText('Sunrise walk')
+
+    expect(await overflowing(page)).toEqual([])
+    for (const action of ['open', 'retry', 'discard']) {
+      const box = (await sheet.getByTestId(`pending.${action}`).boundingBox())!
+      expect(box.x, action).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width, action).toBeLessThanOrEqual(page.viewportSize()!.width)
+    }
   })
 
   test('the Notifications settings section stays inside the screen, upcoming reminders included', async ({
