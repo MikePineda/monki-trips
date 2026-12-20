@@ -51,6 +51,22 @@ test.describe('J07 cold offline boot', () => {
     await expect(page.getByTestId('shell.connection')).toHaveAttribute('data-state', 'offline')
     expect(await page.locator('body').innerText()).not.toMatch(RAW_KEY)
 
+    // The type is the app's own: the worker put the five fonts on the phone when it installed.
+    const fonts = await page.evaluate(async () => {
+      await document.fonts.ready
+      const keys = await Promise.all(
+        (await caches.keys()).map(async (name) => (await caches.open(name)).keys())
+      )
+      const cached = keys.flat().map((request) => new URL(request.url).pathname)
+      return {
+        cached: new Set(cached.filter((path) => /^\/media\/ibm-plex-.*\.woff2$/.test(path))).size,
+        failed: [...document.fonts].filter((face) => face.status === 'error').length,
+        loaded: [...document.fonts].filter((face) => face.status === 'loaded').length,
+      }
+    })
+    expect(fonts).toMatchObject({ cached: 5, failed: 0 })
+    expect(fonts.loaded).toBeGreaterThan(0)
+
     // The cold start without network is the rehearsal "Ready to fly" reports.
     await page.getByTestId('shell.tab.more').click()
     await page.getByTestId('trip.more.offline').click()
