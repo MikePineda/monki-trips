@@ -108,22 +108,36 @@ export class OutboxStore {
    * `outbox` (and the row's table), so the optimistic row and its mutation
    * land together or not at all.
    */
-  async enqueueIn(db: MonkiTripsDb, input: OutboxEntryInput): Promise<OutboxRecord> {
-    const record: OutboxRecord = {
-      id: uuidv7(),
-      tripId: input.tripId,
-      kind: input.kind,
-      payload: input.payload,
-      state: 'pending',
-      attempts: 0,
-      createdAt: this.clock(),
-      nextAttemptAt: null,
-      error: null,
-      supersedes: true,
-      ...(input.cascade?.length ? { cascade: input.cascade } : {}),
-    }
-    await db.outbox.add(record)
-    return record
+  enqueueIn(db: MonkiTripsDb, input: OutboxEntryInput): Promise<OutboxRecord> {
+    return db.transaction('rw', db.outbox, async () => {
+      const record: OutboxRecord = {
+        id: uuidv7(),
+        tripId: input.tripId,
+        kind: input.kind,
+        payload: input.payload,
+        state: 'pending',
+        attempts: 0,
+        createdAt: await this.nextInLine(db),
+        nextAttemptAt: null,
+        error: null,
+        supersedes: true,
+        ...(input.cascade?.length ? { cascade: input.cascade } : {}),
+      }
+      await db.outbox.add(record)
+      return record
+    })
+  }
+
+  /**
+   * Now, or just after the newest entry when the device's clock went back:
+   * the deletion of a row must never sort before its creation.
+   */
+  private async nextInLine(db: MonkiTripsDb): Promise<string> {
+    const now = this.clock()
+    const newest = (await db.outbox.orderBy('createdAt').last())?.createdAt
+    return newest !== undefined && newest > now
+      ? new Date(Date.parse(newest) + 1).toISOString()
+      : now
   }
 
   /**

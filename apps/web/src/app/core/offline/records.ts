@@ -223,7 +223,10 @@ export interface OutboxRecord {
   payload: unknown
   state: OutboxState
   attempts: number
-  /** ISO timestamp. */
+  /**
+   * ISO timestamp, only for the order of the outbox: ahead of the clock when
+   * that went back. The person's own time is the mutation's `changedAt`.
+   */
   createdAt: string
   /** ISO timestamp before which the entry is not resent; null = now. */
   nextAttemptAt: string | null
