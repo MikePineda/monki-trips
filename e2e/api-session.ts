@@ -20,7 +20,13 @@ export interface TripContentSnapshotLike {
     eventId?: string | null
   }[]
   emergency: { content: Record<string, unknown> } | null
-  stops: { id: string; name: string; tz: string | null }[]
+  stops: {
+    id: string
+    name: string
+    tz: string | null
+    lat: number | null
+    lng: number | null
+  }[]
   events: { id: string; kind: string; title: string; startsOn: string | null }[]
   budgetCategories: { id: string; key: string | null; budgetMinor: number | null }[]
   travellers: { id: string; userId: string | null; displayName: string }[]

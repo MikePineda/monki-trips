@@ -65,6 +65,9 @@
     "tz": "Zona horaria",
     "arriveOn": "Llegada",
     "departOn": "Salida",
+    "lat": "Latitud",
+    "lng": "Longitud",
+    "coordinatesHint": "Para el mapa y el tiempo",
     "save": "Guardar parada",
     "delete": "Eliminar parada",
     "deleted": "Parada eliminada"

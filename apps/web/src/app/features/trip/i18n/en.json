@@ -65,6 +65,9 @@
     "tz": "Time zone",
     "arriveOn": "Arrive",
     "departOn": "Leave",
+    "lat": "Latitude",
+    "lng": "Longitude",
+    "coordinatesHint": "For the map and the weather",
     "save": "Save stop",
     "delete": "Delete stop",
     "deleted": "Stop deleted"

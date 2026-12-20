@@ -20,6 +20,12 @@ import {
   type EventStatus,
 } from '@monkitrips/shared'
 import { v7 as uuidv7 } from 'uuid'
+import {
+  coordinatesModel,
+  coordinatesOf,
+  coordinatesRules,
+  type CoordinatesModel,
+} from '../../../core/forms/coordinates'
 import { fieldError } from '../../../core/forms/field-error'
 import type {
   EventRecord,
@@ -69,7 +75,7 @@ export interface EventFormData {
   prefill?: EventPrefill
 }
 
-interface EventModel {
+interface EventModel extends CoordinatesModel {
   kind: EventKind
   title: string
   status: EventStatus
@@ -84,8 +90,6 @@ interface EventModel {
   address: string
   addressLocal: string
   phone: string
-  lat: string
-  lng: string
   providerName: string
   bookingCode: string
   cost: string
@@ -508,7 +512,6 @@ type LegField = Exclude<keyof LegDraft, 'id' | 'isNew' | 'seats'>
                   <input
                     mkInput
                     type="number"
-                    inputmode="decimal"
                     step="any"
                     [formField]="form.lat"
                     data-testid="events.form.lat"
@@ -522,7 +525,6 @@ type LegField = Exclude<keyof LegDraft, 'id' | 'isNew' | 'seats'>
                   <input
                     mkInput
                     type="number"
-                    inputmode="decimal"
                     step="any"
                     [formField]="form.lng"
                     data-testid="events.form.lng"
@@ -634,6 +636,7 @@ export class EventFormSheet {
     pattern(path.costCurrency, CURRENCY)
     maxLength(path.bookingCode, 100)
     maxLength(path.phone, 40)
+    coordinatesRules(path.lat, path.lng)
   })
 
   protected readonly transport = computed(() => isTransportKind(this.model().kind))
@@ -754,8 +757,7 @@ export class EventFormSheet {
       address: text(model.address),
       addressLocal: text(model.addressLocal),
       phone: text(model.phone),
-      lat: number(model.lat),
-      lng: number(model.lng),
+      ...coordinatesOf(model),
       providerName: text(model.providerName),
       bookingCode: text(model.bookingCode)?.toUpperCase() ?? null,
       costMinor: currency ? minor(model.cost, currency) : null,
@@ -867,8 +869,7 @@ function initialModel(data: EventFormData): EventModel {
     address: event?.address ?? '',
     addressLocal: event?.addressLocal ?? '',
     phone: event?.phone ?? '',
-    lat: event?.lat === null || event?.lat === undefined ? '' : String(event.lat),
-    lng: event?.lng === null || event?.lng === undefined ? '' : String(event.lng),
+    ...coordinatesModel(event),
     providerName: event?.providerName ?? '',
     bookingCode: event?.bookingCode ?? '',
     cost:
@@ -932,15 +933,6 @@ function local(date: string, time: string): string | null {
 function text(value: string): string | null {
   const trimmed = value.trim()
   return trimmed === '' ? null : trimmed
-}
-
-function number(value: string): number | null {
-  const trimmed = value.trim()
-  if (trimmed === '') {
-    return null
-  }
-  const parsed = Number(trimmed)
-  return Number.isFinite(parsed) ? parsed : null
 }
 
 function minor(value: string, currency: string): number | null {
