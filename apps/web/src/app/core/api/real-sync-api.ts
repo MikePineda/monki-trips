@@ -122,12 +122,24 @@ function collect(result: SyncPushResult, mutation: SyncMutation, outcome: SyncMu
       } else {
         result.rejected.push({
           id: mutation.mutationId,
-          message: outcome.error?.message ?? code ?? 'Rejected by the server',
+          message: rejectionMessage(outcome),
         })
       }
       return
     }
   }
+}
+
+/**
+ * Why the server refused a mutation, in its own words: what is wrong with
+ * each field when it says so ("Start does not exist in that time zone"),
+ * its general message otherwise.
+ */
+function rejectionMessage({ error }: SyncMutationResult): string {
+  const fields = (error?.errors ?? []).map((problem) => problem.message).filter(Boolean)
+  return fields.length > 0
+    ? fields.join(' · ')
+    : error?.message || error?.code || 'Rejected by the server'
 }
 
 /** A server change as the device stores it: none for entities without a device table yet. */
