@@ -3,6 +3,7 @@ import type {
   IssuedTripInvitation,
   Trip,
   TripInvitation,
+  TripContentSnapshot,
   TripListItem,
   TripMember,
   TripSnapshot,
@@ -56,6 +57,8 @@ export class FakeTripsApi extends FakeApi implements TripsApi {
   trips: TripListItem[] = []
   membersByTrip = new Map<string, TripMember[]>()
   travellersByTrip = new Map<string, TripSnapshot['travellers']>()
+  /** Live content the snapshot of a trip carries besides its members and travellers. */
+  contentByTrip = new Map<string, Partial<TripContentSnapshot>>()
   invitationsByTrip = new Map<string, TripInvitation[]>()
   nextInvitationToken = 'fake-invitation-token-0123456789'
   private issued = 0
@@ -90,6 +93,7 @@ export class FakeTripsApi extends FakeApi implements TripsApi {
         trip,
         members: this.membersByTrip.get(tripId) ?? [],
         travellers: this.travellersByTrip.get(tripId) ?? [],
+        ...this.contentByTrip.get(tripId),
       }
     })
   }
