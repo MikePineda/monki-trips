@@ -88,7 +88,12 @@ export class GetTodayTool implements AssistantTool {
           ? [{ id, title: document.title, tags: document.tags, offline: document.availableOffline }]
           : []
       }),
-      sleepingAt: today.sleepingAt,
+      // Without the phone: like booking codes, the model does not need it to plan.
+      sleepingAt: today.sleepingAt && {
+        eventId: today.sleepingAt.eventId,
+        kind: today.sleepingAt.kind,
+        title: today.sleepingAt.title,
+      },
       leftTodayMinor: today.leftTodayMinor,
       tasks: today.tasks.flatMap(({ taskId, urgency }) => {
         const task = tasks.get(taskId)

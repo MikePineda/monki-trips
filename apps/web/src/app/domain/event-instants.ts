@@ -43,6 +43,7 @@ export function toDomainEvent(
     placeName: event.placeName,
     address: event.address,
     addressLocal: event.addressLocal,
+    phone: event.phone,
     costMinor: event.costMinor,
     costCurrency: event.costCurrency,
     ...(legs.length > 0 ? { segments: legs } : {}),

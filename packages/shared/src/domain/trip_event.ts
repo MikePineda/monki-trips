@@ -62,6 +62,7 @@ export interface TripEvent {
   placeName?: string | null
   address?: string | null
   addressLocal?: string | null
+  /** Phone number of the place as people write it (country code, spaces, an extension). */
   phone?: string | null
   costMinor?: MinorUnits | null
   costCurrency?: string | null

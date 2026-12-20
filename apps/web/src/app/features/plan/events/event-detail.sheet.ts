@@ -31,6 +31,7 @@ import { MkIconComponent } from '../../../shared/ui/icon/icon.component'
 import { MkRowComponent } from '../../../shared/ui/layout/row.component'
 import { MkSectionComponent } from '../../../shared/ui/layout/section.component'
 import { MkStackComponent } from '../../../shared/ui/layout/stack.component'
+import { MkCallRowComponent } from '../../../shared/ui/list/call-row.component'
 import { MkListRowComponent } from '../../../shared/ui/list/list-row.component'
 import { MkListComponent } from '../../../shared/ui/list/list.component'
 import { MkRouteChipComponent } from '../../../shared/ui/route-chip/route-chip.component'
@@ -56,8 +57,8 @@ interface DetailRow {
 
 /**
  * Everything about one event, live from the device: when (local time with
- * the zone when it differs from the device's), where, provider and booking
- * code, cost, notes, the legs with their seats, the linked documents
+ * the zone when it differs from the device's), where, the phone as a call
+ * link, provider and booking code, cost, notes, the legs with their seats, the linked documents
  * (each opens in the Docs tab), the night override, and the
  * actions: Directions (Apple Maps on iOS, Google Maps elsewhere), edit,
  * delete with undo.
@@ -78,6 +79,7 @@ interface DetailRow {
     MkSegmentedComponent,
     MkListComponent,
     MkListRowComponent,
+    MkCallRowComponent,
   ],
   providers: [provideEventsI18n()],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -147,7 +149,7 @@ interface DetailRow {
             </mk-section>
           }
 
-          @if (rows().length > 0) {
+          @if (rows().length > 0 || event.phone) {
             <mk-section>
               <mk-list data-testid="events.detail.fields">
                 @for (row of rows(); track row.key) {
@@ -156,6 +158,13 @@ interface DetailRow {
                     [meta]="row.value"
                     [monoMeta]="row.mono ?? false"
                     [testId]="'events.detail.' + row.key"
+                  />
+                }
+                @if (event.phone; as phone) {
+                  <mk-call-row
+                    [name]="'events.detail.phone' | transloco"
+                    [phone]="phone"
+                    testId="events.detail.phone"
                   />
                 }
               </mk-list>

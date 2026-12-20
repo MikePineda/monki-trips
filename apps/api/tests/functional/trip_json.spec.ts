@@ -306,6 +306,26 @@ test.group('Trip JSON v1', (group) => {
     assert.equal(result.summary.counts.documents, 2)
   })
 
+  test('the phone of a lodging travels in the file, and a file from before it still imports', async ({
+    client,
+    assert,
+  }) => {
+    const user = await makeUser()
+    const document = await fixture()
+    const older = await fixture()
+    for (const event of older.events) delete event.phone
+
+    const current = await importTrip(client, user, document)
+    const old = await importTrip(client, user, older)
+
+    const phones = async (tripId: string) => {
+      const exported = await exportTrip(client, user, tripId)
+      return exported.events.filter((event) => event.kind === 'lodging').map((event) => event.phone)
+    }
+    assert.deepEqual(await phones(current.tripId!), ['+1 555 0100'])
+    assert.deepEqual(await phones(old.tripId!), [null])
+  })
+
   test('unresolved ref answers 422 and writes nothing', async ({ client, assert }) => {
     const user = await makeUser()
     const document = await fixture()

@@ -92,8 +92,8 @@ export interface TripTodayView {
   } | null
   todayEventIds: string[]
   todayDocumentIds: string[]
-  /** The lodging or transport covering tonight, if any. */
-  sleepingAt: { eventId: string; kind: EventKind; title: string } | null
+  /** The lodging or transport covering tonight, if any, with the number to call. */
+  sleepingAt: { eventId: string; kind: EventKind; title: string; phone: string | null } | null
   leftTodayMinor: number | null
   tasks: { taskId: string; urgency: TaskUrgency }[]
 }

@@ -83,6 +83,7 @@ interface EventModel {
   placeName: string
   address: string
   addressLocal: string
+  phone: string
   lat: string
   lng: string
   providerName: string
@@ -490,6 +491,14 @@ type LegField = Exclude<keyof LegDraft, 'id' | 'isNew' | 'seats'>
                   data-testid="events.form.addressLocal"
                 />
               </mk-field>
+              <mk-field [label]="'events.form.phone' | transloco" [error]="fieldError(form.phone)">
+                <input
+                  mkInput
+                  type="tel"
+                  [formField]="form.phone"
+                  data-testid="events.form.phone"
+                />
+              </mk-field>
               <mk-row gap="2" align="start">
                 <mk-field
                   mkRowGrow
@@ -624,6 +633,7 @@ export class EventFormSheet {
     pattern(path.endTime, CLOCK)
     pattern(path.costCurrency, CURRENCY)
     maxLength(path.bookingCode, 100)
+    maxLength(path.phone, 40)
   })
 
   protected readonly transport = computed(() => isTransportKind(this.model().kind))
@@ -743,6 +753,7 @@ export class EventFormSheet {
       placeName: text(model.placeName),
       address: text(model.address),
       addressLocal: text(model.addressLocal),
+      phone: text(model.phone),
       lat: number(model.lat),
       lng: number(model.lng),
       providerName: text(model.providerName),
@@ -756,8 +767,9 @@ export class EventFormSheet {
       if (value === undefined) {
         continue
       }
-      const before = existing ? (existing as unknown as Record<string, unknown>)[field] : undefined
-      if (!existing ? value !== null : before !== value) {
+      // A row saved before a field existed lacks it: that reads as empty, not as a change to send.
+      const before = (existing as unknown as Record<string, unknown> | undefined)?.[field] ?? null
+      if (before !== value) {
         changes[field] = value
       }
     }
@@ -854,6 +866,7 @@ function initialModel(data: EventFormData): EventModel {
     placeName: event?.placeName ?? '',
     address: event?.address ?? '',
     addressLocal: event?.addressLocal ?? '',
+    phone: event?.phone ?? '',
     lat: event?.lat === null || event?.lat === undefined ? '' : String(event.lat),
     lng: event?.lng === null || event?.lng === undefined ? '' : String(event.lng),
     providerName: event?.providerName ?? '',

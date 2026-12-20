@@ -76,6 +76,7 @@ const snapshot: TripContentSnapshot = {
       placeName: null,
       address: null,
       addressLocal: null,
+      phone: '+1 555 0100 ext. 12',
       lat: null,
       lng: null,
       providerName: 'Demo Air',

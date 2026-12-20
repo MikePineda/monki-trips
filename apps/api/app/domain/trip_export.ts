@@ -109,6 +109,7 @@ export function buildTripJsonV1(input: TripExportInput): TripJsonV1 {
     placeName: event.placeName ?? null,
     address: event.address ?? null,
     addressLocal: event.addressLocal ?? null,
+    phone: event.phone ?? null,
     lat: event.lat,
     lng: event.lng,
     providerName: event.providerName,

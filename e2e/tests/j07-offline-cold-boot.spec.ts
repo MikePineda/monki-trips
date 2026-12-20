@@ -46,6 +46,8 @@ test.describe('J07 cold offline boot', () => {
     await expect(documents.filter({ hasText: 'Entry pass' })).toContainText('Saved offline')
     await expect(page.getByTestId('today.tonight.name')).toHaveText('Lighthouse Rooms')
     await expect(page.getByTestId('today.tonight.address')).toHaveText('2 Beacon Road')
+    await expect(page.getByTestId('today.tonight.phone')).toHaveText('+1 555 0100')
+    await expect(page.getByTestId('today.tonight.phone')).toHaveAttribute('href', 'tel:+15550100')
     await expect(page.getByTestId('shell.connection')).toHaveAttribute('data-state', 'offline')
     expect(await page.locator('body').innerText()).not.toMatch(RAW_KEY)
 

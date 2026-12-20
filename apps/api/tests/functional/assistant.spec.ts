@@ -867,6 +867,38 @@ test.group('Trip assistant', (group) => {
     assert.isAtMost(tasks.tasks[0].notes.length, ASSISTANT_NOTES_MAX_CHARS)
   })
 
+  test('where we sleep tonight reaches the model without its phone number', async ({
+    client,
+    assert,
+  }) => {
+    await pushApplied(
+      client,
+      owner,
+      mutation(trip.id, 'event', {
+        kind: 'lodging',
+        title: 'Riverside Inn',
+        status: 'booked',
+        startsLocal: '2027-01-21T15:00',
+        startTz: 'Asia/Bangkok',
+        endsLocal: '2027-01-24T11:00',
+        endTz: 'Asia/Bangkok',
+        phone: '+1 555 0100',
+      })
+    )
+    llm.current.script(
+      'chat',
+      'tonight',
+      chatScript({ tool: 'get_today', input: { date: '2027-01-22' } }, { text: 'At the inn.' })
+    )
+    const conversation = await startConversation(client, owner, trip.id)
+
+    await say(client, owner, trip.id, conversation.id, 'Where do we sleep?')
+
+    const [today] = toolResults(llm.current.calls[1])
+    assert.include(today.content, 'Riverside Inn')
+    assert.notInclude(today.content, '555')
+  })
+
   test('a member who stops the stream keeps what was streamed and the proposals', async ({
     client,
     assert,

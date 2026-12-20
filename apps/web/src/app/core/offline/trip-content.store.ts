@@ -233,6 +233,7 @@ function blank(
         placeName: null,
         address: null,
         addressLocal: null,
+        phone: null,
         lat: null,
         lng: null,
         providerName: null,
