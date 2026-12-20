@@ -2,10 +2,13 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
   effect,
   inject,
   signal,
   untracked,
+  viewChild,
+  ViewContainerRef,
 } from '@angular/core'
 import { Router, RouterLink } from '@angular/router'
 import { TranslocoPipe } from '@jsverse/transloco'
@@ -20,6 +23,7 @@ import {
 import { intlLocale } from '../../core/i18n/intl-locale'
 import { CLOCK } from '../../core/offline/clock'
 import { MetaStore } from '../../core/offline/meta.store'
+import { OnlineStore } from '../../core/offline/online.store'
 import { TIME_ZONE } from '../../core/offline/time-zone'
 import { travelRecords } from '../../core/offline/travel-records'
 import { SessionStore } from '../../core/session/session.store'
@@ -72,7 +76,8 @@ interface NewStamp {
  * nights · countries, dates, total spent in the base currency, its cover
  * stamp). For a week after a trip ends Kiko celebrates at the top with the
  * stamps it earned; they stamp themselves in the first time only. The
- * passport is one tap away. Empty = an honest empty state with the one
+ * passport is one tap away. Below, the trips the person deleted and can
+ * still restore. Empty = an honest empty state with the one
  * action that exists: create the first trip.
  */
 @Component({
@@ -277,12 +282,14 @@ interface NewStamp {
           }
         </mk-stack>
       }
+      <ng-container #deletedTrips />
     </mk-stack>
   `,
 })
 export default class TripsPage {
   protected readonly store = inject(TripsStore)
   private readonly session = inject(SessionStore)
+  private readonly online = inject(OnlineStore)
   private readonly sheets = inject(SheetService)
   private readonly router = inject(Router)
   private readonly meta = inject(MetaStore)
@@ -297,6 +304,14 @@ export default class TripsPage {
   protected readonly unverified = computed(
     () => this.store.failure()?.is('E_EMAIL_NOT_VERIFIED') === true || !this.session.emailVerified()
   )
+
+  /** Restoring needs the server: the deleted trips show only online, to a verified account. */
+  private readonly canRestore = computed(
+    () => this.online.online() && this.session.signedIn() && !this.unverified()
+  )
+
+  /** Where the "Recently deleted" section goes. */
+  private readonly deletedTrips = viewChild.required('deletedTrips', { read: ViewContainerRef })
 
   private readonly today = computed(() => {
     this.records()
@@ -353,14 +368,37 @@ export default class TripsPage {
   /** True the first time this device shows a trip's new stamps. */
   protected readonly animateNew = signal(false)
 
+  private closed = false
+
   constructor() {
+    inject(DestroyRef).onDestroy(() => (this.closed = true))
     void this.store.refresh()
+    effect(() => {
+      const show = this.canRestore()
+      const slot = this.deletedTrips()
+      slot.clear()
+      if (show) {
+        untracked(() => void this.showDeletedTrips(slot))
+      }
+    })
     effect(() => {
       const id = this.celebration()?.id
       if (id) {
         untracked(() => void this.markSeen(id))
       }
     })
+  }
+
+  /**
+   * Loads the section in a chunk of its own. By hand: `@defer` and
+   * `NgComponentOutlet` would add their code to the initial bundle.
+   */
+  private async showDeletedTrips(slot: ViewContainerRef): Promise<void> {
+    const chunk = await import('./deleted-trips-section.component').catch(() => null)
+    // The connection may have gone, or the page closed, while the chunk was loading.
+    if (chunk && !this.closed && this.canRestore() && slot.length === 0) {
+      slot.createComponent(chunk.DeletedTripsSectionComponent)
+    }
   }
 
   private async markSeen(tripId: string): Promise<void> {
