@@ -3,7 +3,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   DOCUMENT,
+  ElementRef,
   computed,
+  effect,
   inject,
   signal,
 } from '@angular/core'
@@ -22,9 +24,11 @@ import {
 } from '../../../core/offline/trip-queries'
 import { formatDayDate } from '../../../domain/day-date'
 import { directionsUrl } from '../../../domain/directions-link'
+import { eventsWithSyncState } from '../../../domain/events-with-sync-state'
 import { formatMoney } from '../../../domain/money'
 import { isIosUserAgent } from '../../../domain/platform'
 import { localClock, localDateOf, zoneLabel } from '../../../domain/zoned-time'
+import { PendingSheetOpener } from '../../../layouts/shell/pending-sheet.opener'
 import { MkButtonComponent } from '../../../shared/ui/button/button.component'
 import { MkChipComponent } from '../../../shared/ui/chip/chip.component'
 import { MkIconComponent } from '../../../shared/ui/icon/icon.component'
@@ -61,7 +65,9 @@ interface DetailRow {
  * link, provider and booking code, cost, notes, the legs with their seats, the linked documents
  * (each opens in the Docs tab), the night override, and the
  * actions: Directions (Apple Maps on iOS, Google Maps elsewhere), edit,
- * delete with undo.
+ * delete with undo. A change of the event, its legs or its seats that
+ * waits for the server or was refused is marked at the top; a refused one
+ * opens the "Pending" sheet to solve it.
  */
 @Component({
   selector: 'app-event-detail-sheet',
@@ -94,7 +100,27 @@ interface DetailRow {
             <mk-chip variant="status" [tone]="statusTone()" data-testid="events.detail.status">
               {{ 'events.status.' + event.status | transloco }}
             </mk-chip>
-            @if (event.syncState === 'pending') {
+            @if (event.syncState === 'failed') {
+              <mk-chip
+                variant="status"
+                tone="critical"
+                icon="circle-x"
+                data-testid="events.detail.refused"
+              >
+                {{ 'events.detail.refusedChange' | transloco }}
+              </mk-chip>
+              <button
+                mk-button
+                variant="ghost"
+                size="sm"
+                type="button"
+                aria-haspopup="dialog"
+                data-testid="events.detail.review"
+                (click)="review()"
+              >
+                {{ 'events.detail.review' | transloco }}
+              </button>
+            } @else if (event.syncState === 'pending') {
               <mk-chip variant="status" data-testid="events.detail.pending">
                 {{ 'events.detail.pendingChange' | transloco }}
               </mk-chip>
@@ -257,6 +283,8 @@ export class EventDetailSheet {
   private readonly toasts = inject(ToastService)
   private readonly transloco = inject(TranslocoService)
   private readonly document = inject(DOCUMENT)
+  private readonly pending = inject(PendingSheetOpener)
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef)
   private readonly deviceZone = inject(TIME_ZONE)
   private readonly locale = intlLocale()
 
@@ -271,7 +299,6 @@ export class EventDetailSheet {
     async (db, id) => ({ event: (await db.events.get(id)) ?? null }),
     null as { event: EventRecord | null } | null
   )
-  protected readonly event = computed(() => this.loadedEvent()?.event ?? null)
   protected readonly loaded = computed(() => this.loadedEvent() !== null)
   protected readonly legs = liveSignalFor(
     this.eventId,
@@ -286,6 +313,12 @@ export class EventDetailSheet {
     (db, id) => db.seats.where('tripId').equals(id).toArray(),
     [] as SeatRecord[]
   )
+
+  /** The event, with the sync state of its legs and seats taken as its own. */
+  protected readonly event = computed(() => {
+    const event = this.loadedEvent()?.event
+    return event ? (eventsWithSyncState([event], this.legs(), this.seats())[0] ?? null) : null
+  })
 
   private readonly tripDocuments = tripDocuments(this.tripId)
   protected readonly documents = computed(() =>
@@ -367,6 +400,18 @@ export class EventDetailSheet {
     return covers === true ? 'yes' : covers === false ? 'no' : 'auto'
   })
 
+  constructor() {
+    // "Review" leaves with the mark, maybe after the sheet gave it the focus back.
+    let refused = false
+    effect(() => {
+      const was = refused
+      refused = this.event()?.syncState === 'failed'
+      if (was && !refused) {
+        this.pending.keepFocus(this.host.nativeElement)
+      }
+    })
+  }
+
   protected clock(local: string, zone: string, at: string | null): string {
     const label = at ? zoneLabel(zone, Date.parse(at), this.deviceZone, this.locale()) : null
     return `${formatDayDate(localDateOf(local), this.locale())} ${localClock(local)}${label ? ` ${label}` : ''}`
@@ -399,6 +444,10 @@ export class EventDetailSheet {
         changes: { coversNight },
       })
     }
+  }
+
+  protected review(): void {
+    void this.pending.open(this.host.nativeElement)
   }
 
   protected edit(): void {

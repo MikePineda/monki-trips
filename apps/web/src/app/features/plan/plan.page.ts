@@ -14,11 +14,13 @@ import { filter, map, startWith } from 'rxjs'
 import {
   tripEvents,
   tripRecord,
+  tripSeats,
   tripSegments,
   tripStops,
   tripTravellers,
 } from '../../core/offline/trip-queries'
 import { directionsUrl } from '../../domain/directions-link'
+import { eventsWithSyncState } from '../../domain/events-with-sync-state'
 import { itineraryDays } from '../../domain/itinerary-days'
 import { nightsView } from '../../domain/nights-view'
 import { isIosUserAgent } from '../../domain/platform'
@@ -101,6 +103,7 @@ export default class PlanPage {
   private readonly stops = tripStops(this.tripId)
   private readonly events = tripEvents(this.tripId)
   private readonly segments = tripSegments(this.tripId)
+  private readonly seats = tripSeats(this.tripId)
   private readonly travellers = tripTravellers(this.tripId)
 
   private readonly url = toSignal(
@@ -128,7 +131,12 @@ export default class PlanPage {
 
   protected readonly days = computed(() => {
     const dates = this.dates()
-    return dates ? itineraryDays(dates, this.events(), this.segments(), this.stops()) : []
+    if (!dates) {
+      return []
+    }
+    const segments = this.segments()
+    const events = eventsWithSyncState(this.events(), segments, this.seats())
+    return itineraryDays(dates, events, segments, this.stops())
   })
 
   protected readonly nights = computed(() => {

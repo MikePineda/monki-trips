@@ -54,7 +54,8 @@
     "notYet": "Not yet"
   },
   "checkRow": {
-    "pending": "pending"
+    "pending": "pending",
+    "refused": "needs attention"
   },
   "preview": {
     "loading": "Opening…",

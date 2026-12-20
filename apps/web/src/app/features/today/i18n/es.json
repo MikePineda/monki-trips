@@ -55,12 +55,18 @@
     "overBy": "Te pasaste del presupuesto de hoy por {{amount}}",
     "pendingOne": "Incluye 1 gasto pendiente de sincronizar",
     "pendingOther": "Incluye {{count}} gastos pendientes de sincronizar",
+    "refusedOne": "1 gasto requiere atención",
+    "refusedOther": "{{count}} gastos requieren atención",
     "rateOne": "1 gasto espera un tipo de cambio y no se cuenta",
     "rateOther": "{{count}} gastos esperan un tipo de cambio y no se cuentan",
     "noBudgetTitle": "Aún no hay presupuesto",
     "noBudgetBody": "Define un presupuesto del viaje para ver cuánto queda cada día.",
     "pastTitle": "No queda nada por gastar",
     "pastBody": "El viaje terminó."
+  },
+  "sync": {
+    "pending": "Pendiente",
+    "failed": "Requiere atención"
   },
   "weather": {
     "now": "{{degrees}}° · {{condition}}",

@@ -90,6 +90,35 @@ describe('TasksPage', () => {
     ).toContain('High')
   })
 
+  it('a row says whether its last change waits, was refused or is settled, done ones too', async () => {
+    await db.tasks.bulkPut([
+      taskFixture({ id: 'waits', dueOn: '2026-11-07', syncState: 'pending' }),
+      taskFixture({ id: 'refused', dueOn: '2026-11-07', syncState: 'failed' }),
+      taskFixture({ id: 'settled', dueOn: '2026-11-07' }),
+      taskFixture({ id: 'done', doneAt: '2026-11-02T00:00:00.000Z', syncState: 'failed' }),
+    ])
+    const { host, itemIds, until } = await render()
+    await until(() => expect(itemIds('today')).toHaveLength(3))
+    const mark = (id: string) => {
+      const row = host.querySelector(`[data-task-id="${id}"]`)!
+      return ['pending', 'refused'].filter((state) =>
+        row.querySelector(`[data-testid="ui.checkRow.${state}"]`)
+      )
+    }
+
+    expect(mark('waits')).toEqual(['pending'])
+    expect(mark('refused')).toEqual(['refused'])
+    expect(host.querySelector('[data-task-id="refused"]')?.textContent).toContain('needs attention')
+    expect(mark('settled')).toEqual([])
+
+    host.querySelector<HTMLElement>('[data-testid="tasks.showDone"]')!.click()
+    await until(() => expect(itemIds('done')).toEqual(['done']))
+    expect(mark('done')).toEqual(['refused'])
+
+    await db.tasks.update('refused', { syncState: undefined })
+    await until(() => expect(mark('refused')).toEqual([]))
+  })
+
   it('completing a task is optimistic and undoable', async () => {
     // Offline, so the mutation stays visible in the outbox instead of being sent at once.
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)

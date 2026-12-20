@@ -11,7 +11,9 @@ import type { RowStatus } from './list-row.component'
  * status (icon + word) and room for actions at the end (`[mkRowTrailing]`).
  * Controlled like `mk-switch`: `checked` is what the owner says and
  * `checkedChange` asks for the other state. `pending` shows the dot and
- * the word "pending" while the change waits for the server.
+ * the word "pending" while the change waits for the server; `refused`
+ * shows circle-x and "needs attention" on a line of its own under the
+ * title, so the words stay whole on a narrow phone, and wins over pending.
  */
 @Component({
   selector: 'mk-check-row',
@@ -22,7 +24,8 @@ import type { RowStatus } from './list-row.component'
     'class': 'mk-check-row',
     'role': 'listitem',
     '[attr.data-checked]': 'checked() ? "" : null',
-    '[attr.data-pending]': 'pending() ? "" : null',
+    '[attr.data-pending]': 'pending() && !refused() ? "" : null',
+    '[attr.data-refused]': 'refused() ? "" : null',
     '[attr.data-testid]': 'testId()',
   },
   styles: `
@@ -37,6 +40,9 @@ import type { RowStatus } from './list-row.component'
     }
     :host(:not(:last-child)) {
       border-bottom: 1px solid var(--line);
+    }
+    :host([data-refused]) {
+      flex-wrap: wrap;
     }
     .mk-check-row__toggle {
       position: relative;
@@ -114,6 +120,19 @@ import type { RowStatus } from './list-row.component'
       color: var(--ink-3);
       white-space: nowrap;
     }
+    .mk-check-row__refused {
+      display: flex;
+      flex: 0 0 100%;
+      align-items: center;
+      gap: var(--space-half);
+      box-sizing: border-box;
+      padding: 0 0 var(--space-half) calc(var(--tap-target) + var(--space-1));
+      color: var(--ink-2);
+    }
+    .mk-check-row__refused mk-icon {
+      flex: none;
+      color: var(--status-critical);
+    }
     .mk-check-row__dot {
       width: 6px;
       height: 6px;
@@ -149,7 +168,7 @@ import type { RowStatus } from './list-row.component'
         <span class="mk-check-row__meta mk-type-caption">{{ meta }}</span>
       }
     </span>
-    @if (pending()) {
+    @if (pending() && !refused()) {
       <span class="mk-check-row__pending mk-type-caption" data-testid="ui.checkRow.pending">
         <span class="mk-check-row__dot" aria-hidden="true"></span>
         {{ 'ui.checkRow.pending' | transloco }}
@@ -162,6 +181,12 @@ import type { RowStatus } from './list-row.component'
       </span>
     }
     <ng-content select="[mkRowTrailing]" />
+    @if (refused()) {
+      <span class="mk-check-row__refused mk-type-caption" data-testid="ui.checkRow.refused">
+        <mk-icon name="circle-x" [size]="16" />
+        {{ 'ui.checkRow.refused' | transloco }}
+      </span>
+    }
   `,
 })
 export class MkCheckRowComponent {
@@ -171,6 +196,8 @@ export class MkCheckRowComponent {
   readonly disabled = input(false)
   /** The change still waits for the server. */
   readonly pending = input(false)
+  /** The server refused the change: it needs the person's attention. */
+  readonly refused = input(false)
   readonly status = input<RowStatus>()
   readonly testId = input<string>()
   /** The state the person asked for; the owner decides whether it happens. */

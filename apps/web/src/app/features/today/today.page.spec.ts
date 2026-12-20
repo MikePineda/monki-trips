@@ -7,6 +7,8 @@ import {
   DEMO_TRIP_ID,
   DEMO_TRIP_RECORD,
   blankDocument,
+  blankSeat,
+  blankSegment,
   blankStop,
   placedEvent,
 } from '../../../testing/fake-trip-content'
@@ -382,5 +384,86 @@ describe('TodayPage', () => {
 
     await until(() => expect(text('today.day')).toBe('Día 2 de 5 · Port Vellmar'))
     expect(text('today.print')).toContain('Llévalo impreso')
+  })
+
+  describe('changes the server has not taken', () => {
+    const mark = (host: HTMLElement, where: 'next' | 'tonight') => {
+      const chip = host.querySelector<HTMLElement>(`[data-testid="today.${where}.sync"]`)
+      return (
+        chip && [
+          chip.dataset['state'],
+          chip.textContent?.trim(),
+          chip.querySelector('use')?.getAttribute('href') ?? null,
+        ]
+      )
+    }
+    const PENDING = ['pending', 'Pending', null]
+    const REFUSED = ['failed', 'Needs attention', 'sprite/lucide.svg#circle-x']
+
+    it('the next event and tonight say pending, refused or nothing', async () => {
+      await seedDay()
+      const { host, text, until } = await render()
+      await until(() => expect(text('today.tonight.name')).toBe('Harbour Inn'))
+      expect(mark(host, 'next')).toBeNull()
+      expect(mark(host, 'tonight')).toBeNull()
+
+      await db.events.update('museum', { syncState: 'failed' })
+      await db.events.update('inn', { syncState: 'pending' })
+      await until(() => {
+        expect(mark(host, 'next')).toEqual(REFUSED)
+        expect(mark(host, 'tonight')).toEqual(PENDING)
+      })
+
+      await db.events.update('museum', { syncState: 'pending' })
+      await db.events.update('inn', { syncState: 'failed' })
+      await until(() => {
+        expect(mark(host, 'next')).toEqual(PENDING)
+        expect(mark(host, 'tonight')).toEqual(REFUSED)
+      })
+
+      await db.events.update('museum', { syncState: undefined })
+      await db.events.update('inn', { syncState: undefined })
+      await until(() => {
+        expect(mark(host, 'next')).toBeNull()
+        expect(mark(host, 'tonight')).toBeNull()
+      })
+    })
+
+    it('a refused leg or seat marks the next event', async () => {
+      await seedDay()
+      await db.segments.put(
+        blankSegment({
+          id: 'g1',
+          eventId: 'museum',
+          departsLocal: '2027-01-21T15:00',
+          arrivesLocal: '2027-01-21T16:00',
+        })
+      )
+      await db.seats.put({ ...blankSeat({ segmentId: 'g1' }), syncState: 'failed' })
+      const { host, until } = await render()
+
+      await until(() => expect(mark(host, 'next')).toEqual(REFUSED))
+    })
+
+    it('what is left counts the refused expenses in words, instead of the waiting ones', async () => {
+      await seedDay()
+      const expense = (id: string) =>
+        expenseRecord({ id, amountMinor: 1_000, baseAmountMinor: 1_000 })
+      await db.expenses.bulkPut([
+        { ...expense('waits'), syncState: 'pending' },
+        { ...expense('refused'), syncState: 'failed' },
+      ])
+      const { host, text, until } = await render()
+
+      await until(() => expect(text('today.money.refused')).toBe('1 expense needs attention'))
+      expect(host.querySelector('[data-testid="today.money.refused"] use')).not.toBeNull()
+      expect(host.querySelector('[data-testid="today.money.pending"]')).toBeNull()
+
+      await db.expenses.update('refused', { syncState: undefined })
+      await until(() =>
+        expect(text('today.money.pending')).toBe('Includes 1 expense waiting to sync')
+      )
+      expect(host.querySelector('[data-testid="today.money.refused"]')).toBeNull()
+    })
   })
 })

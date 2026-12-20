@@ -20,7 +20,8 @@ import { EVENT_KIND_ICONS } from './events/event-kind-icon'
 /**
  * Plan · Days: one section per local date with "Day N of M", the day's
  * route chips and the event rows (local time, zone when it differs from
- * the device, title, meta, "Directions"); an empty day is an honest "Free
+ * the device, title, meta, "Directions", and a badge while a change waits
+ * or was refused); an empty day is an honest "Free
  * day" with one action. Tapping a row opens the event detail.
  */
 @Component({
@@ -82,6 +83,7 @@ import { EVENT_KIND_ICONS } from './events/event-kind-icon'
                     [badge]="
                       item.syncState ? ('plan.days.' + item.syncState | transloco) : undefined
                     "
+                    [refused]="item.syncState === 'failed'"
                     [tone]="
                       item.status === 'cancelled' || item.status === 'idea' ? 'muted' : 'default'
                     "

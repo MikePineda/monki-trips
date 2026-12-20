@@ -48,6 +48,8 @@
     "delete": "Eliminar evento",
     "deleted": "Evento eliminado",
     "pendingChange": "Pendiente",
+    "refusedChange": "Requiere atención",
+    "review": "Revisar",
     "gone": "Este evento se eliminó."
   },
   "form": {

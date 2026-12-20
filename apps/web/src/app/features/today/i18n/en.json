@@ -55,12 +55,18 @@
     "overBy": "Over today's budget by {{amount}}",
     "pendingOne": "Includes 1 expense waiting to sync",
     "pendingOther": "Includes {{count}} expenses waiting to sync",
+    "refusedOne": "1 expense needs attention",
+    "refusedOther": "{{count}} expenses need attention",
     "rateOne": "1 expense waits for an exchange rate and is not counted",
     "rateOther": "{{count}} expenses wait for an exchange rate and are not counted",
     "noBudgetTitle": "No budget yet",
     "noBudgetBody": "Set a budget for the trip to see what is left each day.",
     "pastTitle": "Nothing left to spend",
     "pastBody": "The trip is over."
+  },
+  "sync": {
+    "pending": "Pending",
+    "failed": "Needs attention"
   },
   "weather": {
     "now": "{{degrees}}° · {{condition}}",
