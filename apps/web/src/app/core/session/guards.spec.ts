@@ -11,7 +11,13 @@ import {
 import { ApiFailure } from '../api/api-failure'
 import { fakeTrip } from '../../../testing/fake-trips-api'
 import type { MonkiTripsDb } from '../offline/db'
-import { META_ACTIVE_TRIP, META_DEVICE_USER, META_SESSION, MetaStore } from '../offline/meta.store'
+import {
+  META_ACTIVE_TRIP,
+  META_CURSOR,
+  META_DEVICE_USER,
+  META_SESSION,
+  MetaStore,
+} from '../offline/meta.store'
 import { OnlineStore } from '../offline/online.store'
 import { authGuard } from './auth.guard'
 import { currentTripGuard } from './current-trip.guard'
@@ -109,6 +115,30 @@ describe('route guards', () => {
       expect(await visit('/t/trip-2/today')).toBe('/t/trip-2/today')
       expect(fakes.trips.calls).toContain('snapshot:trip-2')
       expect((await db.trips.get('trip-2'))?.name).toBe('Fetched')
+    })
+
+    it('a pull that lands while the snapshot travels is not overwritten by it', async () => {
+      const meta = TestBed.inject(MetaStore)
+      fakes.trips.trips = [
+        { ...fakeTrip({ id: 'trip-2', name: 'Old name' }), role: 'owner', memberCount: 1 },
+      ]
+      const answer = fakes.trips.snapshot.bind(fakes.trips)
+      vi.spyOn(fakes.trips, 'snapshot').mockImplementationOnce(async (tripId) => {
+        const stale = await answer(tripId)
+        await db.trips.put({
+          id: 'trip-2',
+          name: 'New name',
+          startDate: '2027-01-20',
+          endDate: '2027-02-06',
+          baseCurrency: 'EUR',
+          updatedAt: '2026-11-07T00:00:00.000Z',
+        })
+        await meta.set(META_CURSOR, 'after')
+        return stale
+      })
+
+      expect(await visit('/t/trip-2/today')).toBe('/t/trip-2/today')
+      expect((await db.trips.get('trip-2'))?.name).toBe('New name')
     })
 
     it('a foreign trip is not found: the not-found page, never a forbidden screen', async () => {
