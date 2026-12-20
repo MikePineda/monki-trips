@@ -54,6 +54,21 @@ function refuseFrom(nth: number): () => void {
   }
 }
 
+/** Resolves when a connection of this database waits for a row lock, or when `work` ends. */
+async function waitsForALock(work: Promise<unknown>): Promise<void> {
+  let ended = false
+  void work.catch(() => undefined).then(() => (ended = true))
+  for (let attempt = 0; attempt < 200 && !ended; attempt += 1) {
+    const { rows } = await db.rawQuery<{ rows: { waiting: string }[] }>(
+      `select count(*) as waiting from pg_stat_activity
+       where datname = current_database() and wait_event_type = 'Lock'`
+    )
+    if (Number(rows[0].waiting) > 0) return
+    await sleep(25)
+  }
+  if (!ended) throw new Error('nothing waits for a lock')
+}
+
 const fileExists = (key: string) => drive.use().exists(key)
 
 async function syncMutation(user: User, trip: Trip, createdAt: Date): Promise<string> {
@@ -422,6 +437,30 @@ test.group('Data purge | trips', (group) => {
     assert.deepEqual(purgeCounts(logs)['trips'], { trips: 0, files: 2, failed: 0, unfinished: 1 })
 
     await runDataPurge(at(DAY))
+    assert.isFalse(await exists('trips', trip.id))
+  })
+
+  test('a trip with more files than one run deletes goes on where it stopped, and ends', async ({
+    assert,
+  }) => {
+    const trip = await makeTrip(await makeUser())
+    for (let file = 0; file < 5; file += 1) await makeFile(trip.id)
+    await deleteTrip(trip, NOW)
+    const twoFiles = {
+      limits: { budgetMs: 15 * SECOND },
+      beforeFileDelete: () => clock.advance(10 * SECOND),
+    }
+
+    const runs: unknown[] = []
+    for (const day of [0, 1, 2]) {
+      runs.push(purgeCounts(await runDataPurge(at(day * DAY), twoFiles))['trips'])
+    }
+
+    assert.deepEqual(runs, [
+      { trips: 0, files: 2, failed: 0, unfinished: 1 },
+      { trips: 0, files: 2, failed: 0, unfinished: 1 },
+      { trips: 1, files: 1, failed: 0, unfinished: 0 },
+    ])
     assert.isFalse(await exists('trips', trip.id))
   })
 
@@ -811,6 +850,65 @@ test.group('Data purge | bookkeeping', (group) => {
       assert.isFalse(await exists(table, old[table]), table)
     }
     assert.isTrue(await exists('documents', old.documents))
+  })
+
+  test('accounts without files do not wait behind a trip whose storage hangs', async ({
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const hanging = await makeTrip(owner)
+    await makeFile(hanging.id)
+    await deleteTrip(hanging, at(-9 * DAY))
+    const light = await dueUser()
+    const solo = await makeTrip(light)
+    const heavy = await dueUser()
+    const withFile = await makeTrip(heavy)
+    await makeFile(withFile.id)
+
+    const logs = await runDataPurge(NOW, {
+      limits: { budgetMs: 5 * SECOND },
+      beforeFileDelete: () => {
+        clock.advance(10 * SECOND)
+        throw new Error('timeout')
+      },
+    })
+
+    assert.isTrue(await exists('trips', hanging.id))
+    assert.isFalse(await exists('users', light.id))
+    assert.isFalse(await exists('trips', solo.id))
+    assert.isTrue(await exists('users', heavy.id))
+    assert.include(purgeCounts(logs)['accounts'], { accounts: 1, soloTrips: 1, blocked: 0 })
+  })
+
+  test('an account whose deleted trip has files goes in the same run, after that trip', async ({
+    assert,
+  }) => {
+    const leaving = await dueUser()
+    const trip = await makeTrip(leaving)
+    await addMember(trip, await makeUser())
+    await makeFile(trip.id)
+    await deleteTrip(trip, NOW)
+
+    const logs = await runDataPurge(NOW)
+
+    assert.isFalse(await exists('trips', trip.id))
+    assert.isFalse(await exists('users', leaving.id))
+    assert.include(purgeCounts(logs)['trips'], { trips: 1, files: 1 })
+    assert.include(purgeCounts(logs)['accounts'], { accounts: 1, soloTrips: 0, files: 0 })
+  })
+
+  test('the cap of a run counts what has files and what has none together', async ({ assert }) => {
+    const owner = await makeUser()
+    const light = await makeTrip(owner)
+    const heavy = await makeTrip(owner)
+    await makeFile(heavy.id)
+    await deleteTrip(light, NOW)
+    await deleteTrip(heavy, at(-DAY))
+
+    await runDataPurge(NOW, { limits: { itemsPerRun: 1 } })
+
+    assert.isFalse(await exists('trips', light.id))
+    assert.isTrue(await exists('trips', heavy.id))
   })
 
   test('a run whose time is up starts nothing more', async ({ assert }) => {
@@ -1253,6 +1351,61 @@ test.group('Data purge | races', (group) => {
       assert.isFalse(await exists('trips', trip.id))
       assert.isTrue(await exists('users', guest.id))
       assert.isFalse(await exists('trip_members', guest.id, 'user_id'))
+    })
+  })
+
+  test('a trip that reaches a due account during its claim is not taken from who joins it', async ({
+    client,
+    assert,
+  }) => {
+    await committedWork(async (scope) => {
+      const leaving = await scope.user()
+      const giver = await scope.user()
+      const guest = await scope.user()
+      const own = await makeTrip(leaving)
+      const given = await makeTrip(giver)
+      await addMember(given, leaving)
+      leaving.deletionScheduledAt = DateTime.fromJSDate(NOW)
+      await leaving.save()
+
+      // The claim has read what the account owns and waits for its own trip.
+      const holding = await db.transaction()
+      await holding.from('trips').where('id', own.id).forUpdate().select('id')
+      const purge = runDataPurge(NOW)
+      await waitsForALock(purge)
+      const transfer = await actingAs(
+        client.post(`/api/v1/trips/${given.id}/transfer-ownership`),
+        giver
+      ).json({ userId: leaving.id })
+      transfer.assertStatus(200)
+      const left = await db
+        .from('trip_members')
+        .where({ trip_id: given.id, user_id: giver.id })
+        .update({ deleted_at: NOW })
+      assert.deepEqual([left].flat(), [1])
+      // An invitation is being accepted: the trip is locked and the new member not committed yet.
+      const accepting = await db.transaction()
+      await accepting.from('trips').where('id', given.id).forUpdate().select('id')
+      await accepting
+        .table('trip_members')
+        .insert({ trip_id: given.id, user_id: guest.id, role: 'editor' })
+      await holding.commit()
+      await waitsForALock(purge)
+      await accepting.commit()
+      await purge
+
+      const [trip] = await db.from('trips').where('id', given.id)
+      assert.isNull(trip.deleted_at)
+      assert.isNull(trip.purge_started_at)
+      const [member] = await db.from('trip_members').where({ trip_id: given.id, user_id: guest.id })
+      assert.isNull(member.deleted_at)
+      const [account] = await db.from('users').where('id', leaving.id)
+      assert.isNull(account.purge_started_at)
+
+      // From now on the trip has another member: the account waits for a new owner.
+      const counts = purgeCounts(await runDataPurge(at(DAY)))
+      assert.include(counts['accounts'], { accounts: 0, blocked: 1 })
+      assert.isTrue(await exists('trips', own.id))
     })
   })
 
