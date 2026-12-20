@@ -154,10 +154,10 @@ Dated one-liners. New ideas mid-session land here; the master triages them.
 - 2026-11-08: WP 4.3: the recap image could carry the trip's stamps (drawn from the stamp generator's SVG onto the canvas) next to Kiko.
 - 2026-11-08: WP 4.3: the recap distance is a straight line between stops; legs with real routes (flight and rail segments with coordinates) would give a truer "travelled".
 - 2026-11-08: WP 4.3: Money has no overflow menu yet, so "Export expenses (CSV)" sits in its header; move it when a menu exists.
-- 2026-12-20: Web sync: `syncNow` pushes only when the pull succeeds; if the first pull after reconnecting fails, queued changes wait for the next trigger (up to 5 minutes). Push in a `finally`.
-- 2026-12-20: Web sync: an accepted deletion of an event drops the refused changes of its legs and seats but not the pending ones that were stuck; they are refused later and listed for a row that is gone.
-- 2026-12-20: Web sync: the pull from scratch that follows a newly mapped entity skips tombstones, so a row deleted meanwhile can stay on the device; reuse the re-read pass of `sync.reread`.
-- 2026-12-20: Web: tasks, the checklist, the event detail and Today mark only pending changes; mark refused ones too, as the expense list does.
+- 2026-12-20: ~~Web sync: `syncNow` pushes only when the pull succeeds; if the first pull after reconnecting fails, queued changes wait for the next trigger (up to 5 minutes). Push in a `finally`.~~ Done 2026-12-20: the push is tried anyway; without an answer the change goes back untouched.
+- 2026-12-20: ~~Web sync: an accepted deletion of an event drops the refused changes of its legs and seats but not the pending ones that were stuck; they are refused later and listed for a row that is gone.~~ Done 2026-12-20: waiting ones go too (one being sent by another tab at that moment can still be listed).
+- 2026-12-20: ~~Web sync: the pull from scratch that follows a newly mapped entity skips tombstones, so a row deleted meanwhile can stay on the device; reuse the re-read pass of `sync.reread`.~~ Done 2026-12-20: it keeps the cursor and reads everything again afterwards.
+- 2026-12-20: ~~Web: tasks, the checklist, the event detail and Today mark only pending changes; mark refused ones too, as the expense list does.~~ Done 2026-12-20, with a way to the Pending sheet from the event.
 - 2026-12-20: Web: signing in to the trip list pulls twice (the sign-in and `TripsStore.refresh`).
 - 2026-12-20: API: `/auth/me` answering 200 with no user would clear the last 401 of the signed-out pages (the sync half is done).
 - 2026-12-20: Assistant: booking extraction and `propose_event_changes` do not fill `events.phone` yet.
@@ -168,3 +168,11 @@ Dated one-liners. New ideas mid-session land here; the master triages them.
 - 2026-12-20: Web: the assistant page spec "stop keeps the partial answer" failed once in a full run (the stored conversation took over 1 s to appear) and passed afterwards; cause not found.
 - 2026-12-20: Dependabot reopens the tooling group within hours of a bump (unpdf 3 is waiting); consider a weekly schedule and a cooldown.
 - 2026-12-20: The `privacy` check is red on `main`: GitHub writes the maintainer's profile display name as committer on rebase merges. It clears for new commits once that name equals the login; the release PR waits for the same.
+- 2026-12-20: Web sync: when pull and push both get no answer, a queued change waits for the next trigger (up to 5 minutes); a short retry in memory would help.
+- 2026-12-20: Web sync: after the device clock goes back, a waiting backoff lasts until the clock catches up; treat a `nextAttemptAt` further ahead than the longest backoff as over.
+- 2026-12-20: Web sync: an edit made after the device clock went back has an older `changedAt` than the previous one, so the server keeps the previous value (read in the code, not reproduced); stamp edits of a row after its newest waiting change.
+- 2026-12-20: Web: deleting the device's own copy of a print task before the server's copy arrives lets the server's one appear afterwards (related to the "I printed it" line above).
+- 2026-12-20: Web: saving in the task sheet and deleting in the expense sheet say nothing when the write on the device fails; show the error as the task deletion does.
+- 2026-12-20: Web: an event refused for a local time the clocks skipped shows on its day in Plan but not on Today.
+- 2026-12-20: Web: documents on Today carry no mark for a pending or refused change, and a long title on the next-event ticket is clipped at 320 px.
+- 2026-12-20: API tests: four specs (invitations, trip JSON) have port 3333 written in; read `APP_URL` so that worktrees can run with their own.
