@@ -1,4 +1,5 @@
 import { test } from '@japa/runner'
+import type { ApiResponse } from '@japa/api-client'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -91,6 +92,93 @@ test.group('Documents', (group) => {
       if (bytes?.equals(payload)) leftovers.push(name)
     }
     assert.deepEqual(leftovers, [])
+  })
+
+  /** Runs `meanwhile` right after the upload's bytes are stored, before its row is written. */
+  async function onceStored(meanwhile: () => Promise<unknown>, upload: () => Promise<ApiResponse>) {
+    const disk = drive.use()
+    const original = disk.putStream.bind(disk)
+    disk.putStream = async (...args) => {
+      await original(...args)
+      await meanwhile()
+    }
+    try {
+      return await upload()
+    } finally {
+      disk.putStream = original
+    }
+  }
+
+  test('when the row cannot be written the stored bytes are deleted again', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const id = randomUUID()
+    const eventId = randomUUID()
+    await db.table('events').insert({ id: eventId, trip_id: trip.id, kind: 'other', title: 'Tour' })
+
+    const response = await onceStored(
+      () => db.from('events').where('id', eventId).delete(),
+      async () =>
+        actingAs(client.post(`/api/v1/trips/${trip.id}/documents`), owner)
+          .field('id', id)
+          .field('eventId', eventId)
+          .file('file', PDF, { filename: 'voucher.pdf' })
+    )
+
+    assert.isAtLeast(response.status(), 400)
+    await dbAssert.assertMissing('documents', { id })
+    assert.isFalse(await drive.use().exists(`trips/${trip.id}/${id}`))
+  })
+
+  test('an upload whose trip is deleted meanwhile answers 404 and leaves no bytes', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const id = randomUUID()
+
+    const response = await onceStored(
+      () => db.from('trips').where('id', trip.id).update({ deleted_at: new Date() }),
+      async () =>
+        actingAs(client.post(`/api/v1/trips/${trip.id}/documents`), owner)
+          .field('id', id)
+          .file('file', PDF, { filename: 'voucher.pdf' })
+    )
+
+    response.assertStatus(404)
+    await dbAssert.assertMissing('documents', { id })
+    assert.isFalse(await drive.use().exists(`trips/${trip.id}/${id}`))
+  })
+
+  test('the same upload twice at once keeps the bytes of the one that was stored', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const id = randomUUID()
+    const key = `trips/${trip.id}/${id}`
+
+    await onceStored(
+      () =>
+        db
+          .table('documents')
+          .insert({ id, trip_id: trip.id, kind: 'file', title: 'First', storage_key: key }),
+      async () =>
+        actingAs(client.post(`/api/v1/trips/${trip.id}/documents`), owner)
+          .field('id', id)
+          .file('file', PDF, { filename: 'voucher.pdf' })
+    )
+
+    await dbAssert.assertHas('documents', { id, title: 'First' })
+    assert.isTrue(await drive.use().exists(key))
   })
 
   test('upload rejects disguised executable', async ({ client, db: dbAssert }) => {
