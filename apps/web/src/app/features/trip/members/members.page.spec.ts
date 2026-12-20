@@ -329,6 +329,8 @@ describe('MembersPage', () => {
     )
     expect(all('trip.members.removeTraveller')).toHaveLength(0)
 
+    // The connection drops, so the outbox keeps what is queued.
+    vi.spyOn(TestBed.inject(OnlineStore), 'online').mockReturnValue(false)
     await click('trip.members.addTraveller')
     sheetType('trip.members.travellerName', 'Little one')
     await sheetSubmit()
@@ -347,6 +349,8 @@ describe('MembersPage', () => {
   it('a traveller is renamed from a sheet and a person without account can be removed', async () => {
     const { rows, click, sheetType, sheetSubmit, sheetClick, until } = await render()
     await until(() => expect(rows('trip.members.traveller')).toHaveLength(2))
+    // The connection drops, so the outbox keeps what is queued.
+    vi.spyOn(TestBed.inject(OnlineStore), 'online').mockReturnValue(false)
     await click('trip.members.addTraveller')
     sheetType('trip.members.travellerName', 'Little one')
     await sheetSubmit()
