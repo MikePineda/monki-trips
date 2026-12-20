@@ -28,8 +28,11 @@ import { SyncCursorExpired } from './sync-api'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import { SyncService } from './sync.service'
 import { toEventRecord } from './event-record'
-import { blankEvent, blankStop } from '../../../testing/fake-trip-content'
+import { blankEvent, blankSeat, blankSegment, blankStop } from '../../../testing/fake-trip-content'
+import { toSeatRecord } from './seat-record'
+import { toSegmentRecord } from './segment-record'
 import { toStopRecord } from './stop-record'
+import { TripContentStore } from './trip-content.store'
 import { expenseRecord } from '../../../testing/money-fixtures'
 
 const EXPENSE: ExpenseRecord = expenseRecord({
@@ -777,6 +780,49 @@ describe('SyncService', () => {
       return entry
     }
 
+    /** As the app left it before accepted changes took their fields off the older refused ones. */
+    async function refusedByAnEarlierVersion(changes: Record<string, unknown>) {
+      const { id } = await refused(changes)
+      await db.outbox.update(id, { supersedes: undefined })
+    }
+
+    it('on boot a refused change of an earlier version never covers what the server took later', async () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+      const fixed = { ...TASK, title: 'Fixed', updatedAt: '2026-11-07T12:30:00.000Z' }
+      await db.tasks.put(fixed)
+      await refusedByAnEarlierVersion({ title: 'Bad' })
+
+      sync.start()
+
+      await vi.waitFor(async () =>
+        expect(await db.tasks.get('k1')).toEqual({ ...fixed, syncState: 'failed' })
+      )
+      expect(await db.outbox.count()).toBe(1)
+    })
+
+    it('nor does a pull: the newer row of the server shows', async () => {
+      await db.tasks.put({ ...TASK, title: 'Bad', syncState: 'failed' })
+      await refusedByAnEarlierVersion({ title: 'Bad' })
+      const fixed = { ...TASK, title: 'Fixed', updatedAt: '2026-11-07T12:30:00.000Z' }
+      api.queuePullChanges({ table: 'tasks', row: fixed })
+
+      await sync.pull()
+
+      expect(await db.tasks.get('k1')).toEqual({ ...fixed, syncState: 'failed' })
+    })
+
+    it('a newer row that only changed another field keeps the refused value of this version', async () => {
+      await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'failed' })
+      await refused({ title: 'Mine' })
+      const theirs = { ...TASK, notes: 'Theirs', updatedAt: '2026-11-07T12:30:00.000Z' }
+      api.queuePullChanges({ table: 'tasks', row: theirs })
+
+      await sync.pull()
+
+      expect(await db.tasks.get('k1')).toEqual({ ...theirs, title: 'Mine', syncState: 'failed' })
+    })
+
     it("after a 410 the refused values come back over the server's row", async () => {
       await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'failed' })
       await refused({ title: 'Mine' })
@@ -796,7 +842,7 @@ describe('SyncService', () => {
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
       window.dispatchEvent(new Event('offline'))
       await db.tasks.put({ ...TASK, title: 'Server' })
-      await refused({ title: 'Mine' })
+      await refusedByAnEarlierVersion({ title: 'Mine' })
 
       sync.start()
 
@@ -835,6 +881,49 @@ describe('SyncService', () => {
       clock.advance(60_000)
       await sync.push()
       expect(api.pushedIds()).toEqual([event.id, event.id, leg.id])
+    })
+
+    it('a change that never gets an answer stops holding its trip, but not what depends on it', async () => {
+      const add = (
+        entity: 'event' | 'segment' | 'seat' | 'expense',
+        id: string,
+        changes: object
+      ) => {
+        clock.advance(1)
+        return outbox.enqueueMutation(db, 't1', {
+          entity,
+          op: 'upsert',
+          id,
+          changes: { ...changes },
+          changedAt: clock.now,
+        })
+      }
+      const bad = await add('event', 'e1', { kind: 'flight', title: 'Flight' })
+      const leg = await add('segment', 'g1', { eventId: 'e1' })
+      const seat = await add('seat', 's1', { segmentId: 'g1' })
+      const edit = await add('seat', 's1', { seat: '1A' })
+      const other = await add('event', 'e2', { kind: 'tour', title: 'Tour' })
+      const push = api.push.bind(api)
+      const answers = vi.spyOn(api, 'push').mockImplementation(async (entries) => {
+        if (entries[0]?.id === bad.id) api.failNextPushWith(new TypeError('500'))
+        return push(entries)
+      })
+
+      for (let round = 0; round < 30; round += 1) {
+        await sync.push()
+        // As the wake does it: the next push comes when a backoff ends.
+        clock.advance(60_000)
+      }
+
+      const sent = api.pushedIds()
+      expect(sent.filter((id) => id === other.id)).toHaveLength(1)
+      expect(sent.indexOf(other.id)).toBeLessThanOrEqual(5)
+      expect(sent.filter((id) => id !== bad.id)).toEqual([other.id])
+
+      answers.mockRestore()
+      await sync.push()
+      expect(api.pushedIds().slice(-4)).toEqual([bad.id, leg.id, seat.id, edit.id])
+      expect(await db.outbox.count()).toBe(0)
     })
 
     it('an accepted change is settled at once, before any pull', async () => {
@@ -876,39 +965,7 @@ describe('SyncService', () => {
       expect(await db.expenses.get('x1')).toEqual({ ...server, syncState: 'pending' })
     })
 
-    it("a change whose first answer was lost ends on the server's current row, a newer edit included", async () => {
-      const current = { ...TASK, title: 'Newer, theirs' }
-      await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'pending' })
-      const queued = await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
-      // The pull before the resend cannot show theirs (the change still counts as on its way)...
-      api.queuePullChanges({ table: 'tasks', row: current })
-      await sync.pull()
-      expect((await db.tasks.get('k1'))?.title).toBe('Mine')
-      // ...and moved the cursor past it: only a pull from scratch brings that row again.
-      api.duplicateNext(queued.id)
-      api.queuePullChanges({ table: 'tasks', row: current })
-
-      await sync.push()
-
-      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: null })
-      expect(await db.tasks.get('k1')).toEqual(current)
-      expect(await db.outbox.count()).toBe(0)
-    })
-
-    it('a lost answer is made up for by the next pull when the closing one fails', async () => {
-      await meta.set(META_CURSOR, 'fake-0')
-      await meta.set(META_SYNCED_ENTITIES, syncedEntitiesKey())
-      const queued = await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
-      api.duplicateNext(queued.id)
-      api.failNextPullWith(new TypeError('Failed to fetch'))
-      await sync.push()
-
-      await sync.pull()
-
-      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: null })
-    })
-
-    it('a pull in flight while an answer is made up for does not move the cursor past it', async () => {
+    it('a pull in flight while the cursor is cleared neither writes nor brings it back', async () => {
       await meta.set(META_CURSOR, 'fake-0')
       await meta.set(META_SYNCED_ENTITIES, syncedEntitiesKey())
       const pull = api.pull.bind(api)
@@ -1016,6 +1073,55 @@ describe('SyncService', () => {
       await sync.push()
 
       expect((await db.outbox.toArray()).map((entry) => entry.id)).toEqual([other.id])
+    })
+
+    it('an accepted deletion of an event takes the refused changes of its legs and seats along', async () => {
+      const content = TestBed.inject(TripContentStore)
+      vi.spyOn(sync, 'requestPush').mockImplementation(() => undefined)
+      const write = async (
+        entity: 'event' | 'segment' | 'seat' | 'task',
+        id: string,
+        changes: object
+      ) => {
+        const entry = await outbox.enqueueMutation(db, 't1', {
+          entity,
+          op: 'upsert',
+          id,
+          changes: { ...changes },
+          changedAt: clock.now,
+        })
+        await outbox.markSyncing(entry.id)
+        await outbox.reject(entry.id, 'No')
+        return entry.id
+      }
+      await db.events.put(toEventRecord(blankEvent({ id: 'e1', tripId: 't1' })))
+      for (const [leg, eventId] of [
+        ['g1', 'e1'],
+        ['g2', 'e2'],
+      ]) {
+        await db.segments.put(toSegmentRecord(blankSegment({ id: leg, tripId: 't1', eventId })))
+        await db.seats.put(
+          toSeatRecord(blankSeat({ id: `s-${leg}`, tripId: 't1', segmentId: leg }))
+        )
+      }
+      // Edits: nothing in them names the event.
+      await write('segment', 'g1', { carrier: 'Demo Air' })
+      await write('seat', 's-g1', { seat: '1A' })
+      const kept = [
+        await write('segment', 'g2', { carrier: 'Demo Air' }),
+        await write('seat', 's-g2', { seat: '1B' }),
+        await write('task', 'k1', { title: 'Other' }),
+      ]
+
+      const { undo } = await content.removeWithUndo({ tripId: 't1', entity: 'event', id: 'e1' }, 1)
+      void undo
+      await vi.waitFor(async () =>
+        expect(await db.outbox.where('state').equals('pending').count()).toBe(1)
+      )
+      expect(await db.outbox.count()).toBe(6)
+      await sync.push()
+
+      expect((await db.outbox.toArray()).map((entry) => entry.id).sort()).toEqual(kept.sort())
     })
 
     it('a push asked for at any moment while another ends still sends its change', async () => {

@@ -229,6 +229,14 @@ export interface OutboxRecord {
   nextAttemptAt: string | null
   /** The server's message when failed. */
   error: string | null
+  /**
+   * Queued by a version where an accepted change takes its fields off the
+   * older refused ones of the row: what this entry still holds was never
+   * settled. An entry without it may hold a value the person fixed since.
+   */
+  supersedes?: true
+  /** For a deletion: the ids of the rows that went with it (an event's legs and their seats). */
+  cascade?: string[]
 }
 
 /** The tables the server fills through `/sync/pull`, with their row type. */

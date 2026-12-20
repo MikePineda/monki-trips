@@ -333,6 +333,18 @@ describe('FailedChangesService', () => {
       expect(await db.events.get('e1')).toMatchObject({ title: 'Mine', syncState: 'pending' })
     })
 
+    it('one an earlier version refused still goes with its value over a newer row, at its own time', async () => {
+      hold()
+      await db.events.put(eventRecord({ syncState: 'failed', updatedAt: LATER }))
+      const id = await refuse({ entity: 'event', id: 'e1', changes: { title: 'Mine' } })
+      await db.outbox.update(id, { supersedes: undefined })
+
+      await failed.retry(id)
+
+      expect(await mutationOf(id)).toMatchObject({ changes: { title: 'Mine' }, changedAt: EARLIER })
+      expect(await db.events.get('e1')).toMatchObject({ title: 'Mine', syncState: 'pending' })
+    })
+
     it('with two refused changes on the row, retrying the first leaves the second its own value', async () => {
       hold()
       await db.events.put(overwritten())

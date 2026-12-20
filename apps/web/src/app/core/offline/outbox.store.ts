@@ -8,9 +8,10 @@ import type { MonkiTripsDb } from './db'
 import { ENTITY_TABLES } from './entity-tables'
 import { liveSignal } from './live'
 import { mutationKind, outboxMutation, type OutboxMutation } from './mutation'
+import { freeEntries, isStuck } from './outbox-queue'
 import type { OutboxRecord, SyncState, SyncTable } from './records'
 
-export interface OutboxEntryInput {
+export interface OutboxEntryInput extends Pick<OutboxRecord, 'cascade'> {
   tripId: string
   kind: string
   payload: unknown
@@ -25,6 +26,12 @@ export interface UnsettledRow {
   fields: ReadonlySet<string>
   /** What the person last typed in each of those fields. */
   changes: Readonly<Record<string, unknown>>
+  /**
+   * Of those, the fields only a change refused under an earlier version
+   * holds, with its `changedAt`: the person may have fixed them since
+   * without it being noted here (`standing` in outbox-values.ts).
+   */
+  doubted: ReadonlyMap<string, string>
   /** `failed` as soon as one of the row's changes was refused. */
   syncState: SyncState
 }
@@ -59,19 +66,14 @@ export class OutboxStore {
   })
 
   /**
-   * When the first backoff that holds a trip's oldest pending entry ends;
-   * null when none does (nothing waits, or it may go already).
+   * When the first backoff of an entry nothing else holds back ends; null
+   * when there is none (nothing waits, or it may go already).
    */
   readonly nextRetryAt = liveSignal(
-    async (db) => {
-      const heads = new Map<string, string | null>()
-      for (const entry of fifo(await db.outbox.where('state').equals('pending').toArray())) {
-        if (!heads.has(entry.tripId)) {
-          heads.set(entry.tripId, entry.nextAttemptAt)
-        }
-      }
-      return [...heads.values()].filter((at) => at !== null).sort()[0] ?? null
-    },
+    async (db) =>
+      freeEntries(fifo(await db.outbox.where('state').equals('pending').toArray()))
+        .flatMap((entry) => entry.nextAttemptAt ?? [])
+        .sort()[0] ?? null,
     null as string | null,
     { injector: this.injector }
   )
@@ -114,18 +116,24 @@ export class OutboxStore {
       createdAt: this.clock(),
       nextAttemptAt: null,
       error: null,
+      supersedes: true,
+      ...(input.cascade?.length ? { cascade: input.cascade } : {}),
     }
     await db.outbox.add(record)
     return record
   }
 
-  /** Queues a sync mutation (inside the caller's transaction on `outbox`). */
+  /**
+   * Queues a sync mutation (inside the caller's transaction on `outbox`);
+   * `cascade` names the rows a deletion takes along.
+   */
   enqueueMutation(
     db: MonkiTripsDb,
     tripId: string,
-    mutation: OutboxMutation
+    mutation: OutboxMutation,
+    cascade?: string[]
   ): Promise<OutboxRecord> {
-    return this.enqueueIn(db, { tripId, kind: mutationKind(mutation), payload: mutation })
+    return this.enqueueIn(db, { tripId, kind: mutationKind(mutation), payload: mutation, cascade })
   }
 
   /**
@@ -138,22 +146,18 @@ export class OutboxStore {
   }
 
   /**
-   * The oldest pending entry that may go now. An entry waiting for its
-   * backoff holds back the newer ones of its trip (a leg never travels
-   * before its event); other trips go on.
+   * The oldest pending entry that may go now: nothing older holds it back
+   * (`freeEntries`) and its backoff is over. One that never gets an answer
+   * goes last, so it does not take the turn of the others every time.
    */
   async nextToSend(): Promise<OutboxRecord | undefined> {
     const now = Date.parse(this.clock())
     const db = await this.database
-    const waiting = new Set<string>()
-    for (const entry of fifo(await db.outbox.where('state').equals('pending').toArray())) {
-      if (entry.nextAttemptAt !== null && Date.parse(entry.nextAttemptAt) > now) {
-        waiting.add(entry.tripId)
-      } else if (!waiting.has(entry.tripId)) {
-        return entry
-      }
-    }
-    return undefined
+    const pending = await db.outbox.where('state').equals('pending').toArray()
+    const ready = freeEntries(fifo(pending)).filter(
+      (entry) => entry.nextAttemptAt === null || Date.parse(entry.nextAttemptAt) <= now
+    )
+    return ready.find((entry) => !isStuck(entry)) ?? ready[0]
   }
 
   markSyncing(id: string): Promise<void> {
@@ -174,7 +178,8 @@ export class OutboxStore {
    * The server settled entry `id`: what it carried is the person's newer
    * word over the older refused changes of the row, which lose those
    * fields, and leave when nothing else is left of them. A deletion takes
-   * them all. Inside the caller's transaction, before acknowledging `id`.
+   * them all, those of the rows that went with it included. Inside the
+   * caller's transaction, before acknowledging `id`.
    */
   async supersedeIn(db: MonkiTripsDb, id: string): Promise<void> {
     const entries = fifo(await db.outbox.toArray())
@@ -185,6 +190,10 @@ export class OutboxStore {
     }
     for (const older of entries.slice(0, index)) {
       const mutation = outboxMutation(older)
+      if (older.state === 'failed' && mutation && entries[index].cascade?.includes(mutation.id)) {
+        await this.discardIn(db, older.id)
+        continue
+      }
       if (
         older.state !== 'failed' ||
         mutation?.entity !== settled.entity ||
@@ -312,7 +321,11 @@ export class OutboxStore {
 function unsettledRows(entries: readonly OutboxRecord[]): UnsettledRows {
   const rows = new Map<
     string,
-    UnsettledRow & { fields: Set<string>; changes: Record<string, unknown> }
+    UnsettledRow & {
+      fields: Set<string>
+      changes: Record<string, unknown>
+      doubted: Map<string, string>
+    }
   >()
   for (const entry of entries) {
     const mutation = outboxMutation(entry)
@@ -327,6 +340,7 @@ function unsettledRows(entries: readonly OutboxRecord[]): UnsettledRows {
       id,
       fields: new Set<string>(),
       changes: {},
+      doubted: new Map<string, string>(),
       syncState: 'pending',
     }
     if (mutation.op === 'delete') {
@@ -335,6 +349,11 @@ function unsettledRows(entries: readonly OutboxRecord[]): UnsettledRows {
     for (const [field, value] of Object.entries(mutation.changes)) {
       row.fields.add(field)
       row.changes[field] = value
+      if (entry.state === 'failed' && !entry.supersedes) {
+        row.doubted.set(field, mutation.changedAt)
+      } else {
+        row.doubted.delete(field)
+      }
     }
     if (entry.state === 'failed') {
       row.syncState = 'failed'
