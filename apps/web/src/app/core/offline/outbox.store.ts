@@ -8,7 +8,7 @@ import type { MonkiTripsDb } from './db'
 import { ENTITY_TABLES } from './entity-tables'
 import { liveSignal } from './live'
 import { mutationKind, outboxMutation, type OutboxMutation } from './mutation'
-import { freeEntries, isStuck } from './outbox-queue'
+import { freeEntries, isAbandoned, isStuck, leaseEnd } from './outbox-queue'
 import type { OutboxRecord, SyncState, SyncTable } from './records'
 
 export interface OutboxEntryInput extends Pick<OutboxRecord, 'cascade'> {
@@ -66,14 +66,17 @@ export class OutboxStore {
   })
 
   /**
-   * When the first backoff of an entry nothing else holds back ends; null
-   * when there is none (nothing waits, or it may go already).
+   * When the first backoff of an entry nothing else holds back ends, or the
+   * lease of one being sent; null when there is none (nothing waits, or it
+   * may go already).
    */
   readonly nextRetryAt = liveSignal(
-    async (db) =>
-      freeEntries(fifo(await db.outbox.where('state').equals('pending').toArray()))
-        .flatMap((entry) => entry.nextAttemptAt ?? [])
-        .sort()[0] ?? null,
+    async (db) => {
+      const queue = await queued(db)
+      const backoffs = freeEntries(queue).flatMap((entry) => entry.nextAttemptAt ?? [])
+      const leases = queue.filter((entry) => entry.state === 'syncing').map(leaseEnd)
+      return [...backoffs, ...leases].sort()[0] ?? null
+    },
     null as string | null,
     { injector: this.injector }
   )
@@ -175,12 +178,32 @@ export class OutboxStore {
    */
   async nextToSend(): Promise<OutboxRecord | undefined> {
     const now = Date.parse(this.clock())
-    const db = await this.database
-    const pending = await db.outbox.where('state').equals('pending').toArray()
-    const ready = freeEntries(fifo(pending)).filter(
+    const ready = freeEntries(await queued(await this.database)).filter(
       (entry) => entry.nextAttemptAt === null || Date.parse(entry.nextAttemptAt) <= now
     )
     return ready.find((entry) => !isStuck(entry)) ?? ready[0]
+  }
+
+  /**
+   * `nextToSend`, already marked `syncing`: in one step, so two tabs never
+   * take the same entry, nor two of one row. Entries a killed tab left
+   * `syncing` come back first, once their lease is over.
+   */
+  async claimNext(): Promise<OutboxRecord | undefined> {
+    const db = await this.database
+    return db.transaction('rw', db.outbox, async () => {
+      const now = Date.parse(this.clock())
+      for (const entry of await db.outbox.where('state').equals('syncing').toArray()) {
+        if (isAbandoned(entry, now)) {
+          await this.applyMove(db, entry, 'reset', {})
+        }
+      }
+      const next = await this.nextToSend()
+      if (next) {
+        await this.applyMove(db, next, 'send', {})
+      }
+      return next
+    })
   }
 
   markSyncing(id: string): Promise<void> {
@@ -347,9 +370,16 @@ export class OutboxStore {
     if ('removed' in next) {
       await db.outbox.delete(entry.id)
     } else {
-      await db.outbox.put({ ...entry, ...changes, state: next.state })
+      const { state } = next
+      const sentAt = state === 'syncing' ? this.clock() : undefined
+      await db.outbox.put({ ...entry, ...changes, state, sentAt })
     }
   }
+}
+
+/** What waits or is being sent, oldest first. */
+async function queued(db: MonkiTripsDb): Promise<OutboxRecord[]> {
+  return fifo(await db.outbox.where('state').anyOf('pending', 'syncing').toArray())
 }
 
 /** The rows these entries, oldest first, still change. */

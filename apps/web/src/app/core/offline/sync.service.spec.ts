@@ -383,6 +383,23 @@ describe('SyncService', () => {
       expect(await db.outbox.count()).toBe(0)
     })
 
+    it('a push refused for its stale CSRF token goes again by itself: the pull after it renewed the token', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      api.failNextPullWith(NO_ANSWER)
+      api.failNextPushWith(
+        new ApiFailure({ kind: 'http', status: 403, code: 'E_BAD_CSRF_TOKEN', message: 'Stale' })
+      )
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+
+      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: null })
+      expect(await db.outbox.get(queued.id)).toMatchObject({
+        state: 'pending',
+        attempts: 1,
+        nextAttemptAt: '2026-11-07T12:00:01.000Z',
+      })
+    })
+
     it('a later push that gets no answer waits out its backoff again', async () => {
       const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
       api.failNextPullWith(NO_ANSWER)
