@@ -99,6 +99,24 @@ describe('TravellersStore', () => {
     expect((await db.outbox.toArray())[0].kind).toBe('traveller.delete')
   })
 
+  it('a change that cannot be queued leaves the row as it was: both are written or neither', async () => {
+    await store.refill('trip-1', [
+      traveller(),
+      traveller({ id: 'tv-2', userId: null, position: 1 }),
+    ])
+    const before = await db.travellers.toArray()
+    db.outbox.hook('creating', () => {
+      throw new Error('disk full')
+    })
+
+    await expect(store.add('trip-1', 'Little one')).rejects.toThrow()
+    await expect(store.rename('tv-2', 'Captain')).rejects.toThrow()
+    await expect(store.remove('tv-2')).rejects.toThrow()
+
+    expect(await db.travellers.toArray()).toEqual(before)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
   it('every change asks for a push, so the others see it without waiting for the next sync', async () => {
     const requestPush = vi.spyOn(TestBed.inject(SyncService), 'requestPush').mockReturnValue()
 

@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core'
 import type { SyncOp, Traveller } from '@monkitrips/shared'
 import { v7 as uuidv7 } from 'uuid'
 import { CLOCK } from './clock'
+import type { MonkiTripsDb } from './db'
 import type { OutboxMutation } from './mutation'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore } from './outbox.store'
@@ -65,53 +66,65 @@ export class TravellersStore {
   }
 
   /** Adds a person without an account at the end of the list. */
-  async add(tripId: string, displayName: string): Promise<TravellerRecord> {
-    const db = await this.database
-    const siblings = await db.travellers.where('tripId').equals(tripId).toArray()
-    const position = siblings.reduce((max, row) => Math.max(max, row.position), -1) + 1
-    const changedAt = this.clock()
-    const record: TravellerRecord = {
-      id: uuidv7(),
-      tripId,
-      displayName,
-      userId: null,
-      position,
-      updatedAt: changedAt,
-      syncState: 'pending',
-    }
-    await db.travellers.put(record)
-    await this.queue(
-      tripId,
-      'upsert',
-      record.id,
-      { displayName, userId: null, position },
-      changedAt
-    )
-    return record
+  add(tripId: string, displayName: string): Promise<TravellerRecord> {
+    return this.write(async (db) => {
+      const siblings = await db.travellers.where('tripId').equals(tripId).toArray()
+      const position = siblings.reduce((max, row) => Math.max(max, row.position), -1) + 1
+      const changedAt = this.clock()
+      const record: TravellerRecord = {
+        id: uuidv7(),
+        tripId,
+        displayName,
+        userId: null,
+        position,
+        updatedAt: changedAt,
+        syncState: 'pending',
+      }
+      await db.travellers.put(record)
+      const changes = { displayName, userId: null, position }
+      await this.queue(db, tripId, 'upsert', record.id, changes, changedAt)
+      return record
+    })
   }
 
   async rename(id: string, displayName: string): Promise<void> {
-    const db = await this.database
-    const record = await db.travellers.get(id)
-    if (!record) {
-      throw new Error(`Traveller not found on this device: ${id}`)
-    }
-    const changedAt = this.clock()
-    await db.travellers.put({ ...record, displayName, updatedAt: changedAt, syncState: 'pending' })
-    await this.queue(record.tripId, 'upsert', id, { displayName }, changedAt, record)
+    await this.write(async (db) => {
+      const record = await db.travellers.get(id)
+      if (!record) {
+        throw new Error(`Traveller not found on this device: ${id}`)
+      }
+      const changedAt = this.clock()
+      await db.travellers.put({
+        ...record,
+        displayName,
+        updatedAt: changedAt,
+        syncState: 'pending',
+      })
+      await this.queue(db, record.tripId, 'upsert', id, { displayName }, changedAt, record)
+    })
   }
 
   async remove(id: string): Promise<void> {
+    await this.write(async (db) => {
+      const record = await db.travellers.get(id)
+      if (!record) {
+        return
+      }
+      await db.travellers.delete(id)
+      await this.queue(db, record.tripId, 'delete', id, {}, this.clock())
+    })
+  }
+
+  /** The row and its outbox entry land together or not at all; then it is sent. */
+  private async write<T>(change: (db: MonkiTripsDb) => Promise<T>): Promise<T> {
     const db = await this.database
-    const record = await db.travellers.get(id)
-    if (!record) {
-      return
-    }
-    await db.travellers.delete(id)
-    await this.queue(record.tripId, 'delete', id, {}, this.clock())
+    const result = await db.transaction('rw', [db.travellers, db.outbox], () => change(db))
+    this.sync.requestPush()
+    return result
   }
 
   private async queue(
+    db: MonkiTripsDb,
     tripId: string,
     op: SyncOp,
     id: string,
@@ -119,11 +132,7 @@ export class TravellersStore {
     changedAt: string,
     before?: TravellerRecord
   ): Promise<void> {
-    const db = await this.database
     const payload: TravellerMutationPayload = { entity: 'traveller', op, id, changes, changedAt }
-    await db.transaction('rw', db.outbox, () =>
-      this.outbox.enqueueEdit(db, tripId, payload, before)
-    )
-    this.sync.requestPush()
+    await this.outbox.enqueueEdit(db, tripId, payload, before)
   }
 }
