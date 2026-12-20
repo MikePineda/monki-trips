@@ -185,7 +185,8 @@ Each mutation runs in its own transaction and answers one of:
 Every result of an `expense` mutation that names its row (`row`) also carries
 `shares`: the expense's live split as the server keeps it after the mutation,
 applied, partial or rejected. The client replaces its shares of that expense
-with these unless a newer split of it is still queued.
+with these unless its outbox still holds a split of it: a newer one on its
+way, or a refused one waiting for the person to retry or discard.
 
 A field applies when its `changedAt` is not older than the field's clock
 (`field_clock`); a tie goes to the last arrival. An expense's `shares` is

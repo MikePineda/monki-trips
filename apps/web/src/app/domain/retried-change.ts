@@ -1,12 +1,3 @@
-/**
- * What a retry sends for a change the server refused: the values the
- * device shows NOW for the fields that change carried, so "open, fix,
- * retry" sends the fix. Pure.
- *
- * Untouched values keep the original intent (`changedAt` included, so a
- * newer change by someone else still wins). A value that moved since is a
- * new change, made at `editedAt`.
- */
 export interface FieldChanges {
   changes: Record<string, unknown>
   /** ISO instant. */
@@ -14,25 +5,22 @@ export interface FieldChanges {
 }
 
 /**
- * `current` holds the device's value of each field it knows, under the same
- * names as `refused.changes`; a field it lacks keeps the refused value.
+ * What a retry sends for a change the server refused: its own values,
+ * except the ones the person changed again since (`later`, the row's newer
+ * changes still in the outbox, oldest first), which go as they are now, so
+ * "open, fix, retry" sends the fix. Pure.
+ *
+ * It carries the time of its oldest value. A fix travels with its own time
+ * in its own change, so an untouched value never looks newer than it is
+ * and another member's edit made meanwhile still wins over it.
  */
-export function retriedChange(
-  refused: FieldChanges,
-  current: Readonly<Record<string, unknown>>,
-  editedAt: string
-): FieldChanges {
+export function retriedChange(refused: FieldChanges, later: readonly FieldChanges[]): FieldChanges {
   const changes: Record<string, unknown> = {}
-  let edited = false
+  const times: string[] = []
   for (const [field, value] of Object.entries(refused.changes)) {
-    const now = current[field]
-    changes[field] = now === undefined ? value : now
-    edited ||= !sameValue(changes[field], value)
+    const fix = later.filter((change) => field in change.changes).at(-1)
+    changes[field] = fix ? fix.changes[field] : value
+    times.push((fix ?? refused).changedAt)
   }
-  return { changes, changedAt: edited ? editedAt : refused.changedAt }
-}
-
-/** Wire values are JSON: equal when they serialise alike. */
-export function sameValue(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
+  return { changes, changedAt: times.sort()[0] ?? refused.changedAt }
 }

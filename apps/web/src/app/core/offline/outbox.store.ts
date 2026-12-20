@@ -18,8 +18,13 @@ export interface OutboxEntryInput {
 
 /** What the outbox still holds for one row: the fields it changes and how the row stands. */
 export interface UnsettledRow {
+  /** The row's device table, when its entity has one. */
+  table: SyncTable | undefined
+  id: string
   /** Wire field names; `*` when the row's deletion is in the outbox. */
   fields: ReadonlySet<string>
+  /** What the person last typed in each of those fields. */
+  changes: Readonly<Record<string, unknown>>
   /** `failed` as soon as one of the row's changes was refused. */
   syncState: SyncState
 }
@@ -106,24 +111,12 @@ export class OutboxStore {
   }
 
   /**
-   * Rows with a mutation still on its way (pending or syncing), by row id,
-   * with the fields those mutations change; a delete lists every field (`*`).
-   */
-  async pendingFieldsByRow(db: MonkiTripsDb): Promise<Map<string, ReadonlySet<string>>> {
-    const entries = await db.outbox.where('state').anyOf('pending', 'syncing').toArray()
-    const rows = unsettledRows(entries, (mutation) => mutation.id)
-    return new Map([...rows].map(([id, row]) => [id, row.fields]))
-  }
-
-  /**
    * Every row the server has not settled: a mutation on its way, or one it
    * refused that waits for the person. A server row arriving for one of
    * these keeps the device's value of those fields. Keyed by `rowKey`.
    */
   async unsettledByRow(db: MonkiTripsDb): Promise<UnsettledRows> {
-    return unsettledRows(await db.outbox.toArray(), (mutation) =>
-      rowKey(ENTITY_TABLES[mutation.entity], mutation.id)
-    )
+    return unsettledRows(fifo(await db.outbox.toArray()))
   }
 
   /**
@@ -157,6 +150,39 @@ export class OutboxStore {
   /** `acknowledge` inside the caller's transaction. */
   acknowledgeIn(db: MonkiTripsDb, id: string): Promise<void> {
     return this.moveIn(db, id, 'acknowledged')
+  }
+
+  /**
+   * The server settled entry `id`: what it carried is the person's newer
+   * word over the older refused changes of the row, which lose those
+   * fields, and leave when nothing else is left of them. A deletion takes
+   * them all. Inside the caller's transaction, before acknowledging `id`.
+   */
+  async supersedeIn(db: MonkiTripsDb, id: string): Promise<void> {
+    const entries = fifo(await db.outbox.toArray())
+    const index = entries.findIndex((entry) => entry.id === id)
+    const settled = entries[index] && outboxMutation(entries[index])
+    if (!settled) {
+      return
+    }
+    for (const older of entries.slice(0, index)) {
+      const mutation = outboxMutation(older)
+      if (
+        older.state !== 'failed' ||
+        mutation?.entity !== settled.entity ||
+        mutation.id !== settled.id
+      ) {
+        continue
+      }
+      const fields = Object.entries(mutation.changes)
+      const left = fields.filter(([field]) => !(field in settled.changes))
+      if (settled.op === 'delete' || (left.length === 0 && fields.length > 0)) {
+        await this.discardIn(db, older.id)
+      } else if (left.length < fields.length) {
+        const payload: OutboxMutation = { ...mutation, changes: Object.fromEntries(left) }
+        await db.outbox.update(older.id, { payload })
+      }
+    }
   }
 
   /** The server refused it (4xx): kept as failed with the server's message. */
@@ -258,24 +284,33 @@ export class OutboxStore {
   }
 }
 
-/** The rows these entries still change. */
-function unsettledRows(
-  entries: readonly OutboxRecord[],
-  keyOf: (mutation: OutboxMutation) => string
-): Map<string, UnsettledRow> {
-  const rows = new Map<string, { fields: Set<string>; syncState: SyncState }>()
+/** The rows these entries, oldest first, still change. */
+function unsettledRows(entries: readonly OutboxRecord[]): UnsettledRows {
+  const rows = new Map<
+    string,
+    UnsettledRow & { fields: Set<string>; changes: Record<string, unknown> }
+  >()
   for (const entry of entries) {
     const mutation = outboxMutation(entry)
     if (!mutation) {
       continue
     }
-    const key = keyOf(mutation)
-    const row = rows.get(key) ?? { fields: new Set<string>(), syncState: 'pending' as SyncState }
+    const { id } = mutation
+    const table = ENTITY_TABLES[mutation.entity]
+    const key = rowKey(table, id)
+    const row = rows.get(key) ?? {
+      table,
+      id,
+      fields: new Set<string>(),
+      changes: {},
+      syncState: 'pending',
+    }
     if (mutation.op === 'delete') {
       row.fields.add('*')
     }
-    for (const field of Object.keys(mutation.changes)) {
+    for (const [field, value] of Object.entries(mutation.changes)) {
       row.fields.add(field)
+      row.changes[field] = value
     }
     if (entry.state === 'failed') {
       row.syncState = 'failed'

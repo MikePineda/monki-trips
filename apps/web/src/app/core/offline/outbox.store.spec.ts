@@ -255,15 +255,18 @@ describe('OutboxStore', () => {
     const rows = await outbox.unsettledByRow(db)
 
     expect(rows.get(rowKey('trips', 't1'))).toEqual({
+      table: 'trips',
+      id: 't1',
       fields: new Set(['name']),
+      changes: { name: 'Demo loop' },
       syncState: 'pending',
     })
     expect(rows.get(rowKey('emergency', 't1'))).toEqual({
+      table: 'emergency',
+      id: 't1',
       fields: new Set(['notes']),
+      changes: { notes: 'x' },
       syncState: 'failed',
     })
-    expect([...(await outbox.pendingFieldsByRow(db)).entries()]).toEqual([
-      ['t1', new Set(['name'])],
-    ])
   })
 })

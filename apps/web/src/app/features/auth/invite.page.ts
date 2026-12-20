@@ -13,7 +13,9 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco'
 import type { TripInvitationPreview } from '@monkitrips/shared'
 import { ApiFailure } from '../../core/api/api-failure'
 import { AUTH_API } from '../../core/api/auth-api'
+import { cacheTrips } from '../../core/offline/cache-trips'
 import { OFFLINE_DB } from '../../core/offline/offline-db'
+import { OutboxStore } from '../../core/offline/outbox.store'
 import { toTripRecord } from '../../core/offline/trip-record'
 import { SessionStore } from '../../core/session/session.store'
 import { MkApiErrorComponent } from '../../shared/ui/api-error/api-error.component'
@@ -144,6 +146,7 @@ export default class InvitePage {
 
   private readonly auth = inject(AUTH_API)
   private readonly database = inject(OFFLINE_DB)
+  private readonly outbox = inject(OutboxStore)
   private readonly router = inject(Router)
   private readonly toasts = inject(ToastService)
   private readonly transloco = inject(TranslocoService)
@@ -194,7 +197,7 @@ export default class InvitePage {
     this.failure.set(null)
     try {
       const trip = await this.auth.acceptInvitation(this.token())
-      await (await this.database).trips.put(toTripRecord(trip))
+      await cacheTrips(await this.database, this.outbox, [toTripRecord(trip)])
       this.toasts.show({
         message: this.transloco.translate('auth.invite.joined', { tripName: trip.name }),
       })

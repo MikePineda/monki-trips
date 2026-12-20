@@ -3,9 +3,12 @@ import type { CreateTripInput, Trip } from '@monkitrips/shared'
 import { v7 as uuidv7 } from 'uuid'
 import { ApiFailure } from '../../core/api/api-failure'
 import { TRIPS_API } from '../../core/api/trips-api'
+import { serverChangeTables } from '../../core/offline/apply-server-change'
+import { cacheTrips } from '../../core/offline/cache-trips'
 import { OFFLINE_DB } from '../../core/offline/offline-db'
 import { liveSignal } from '../../core/offline/live'
 import { OnlineStore } from '../../core/offline/online.store'
+import { OutboxStore } from '../../core/offline/outbox.store'
 import { SyncService } from '../../core/offline/sync.service'
 import type { TripRecord } from '../../core/offline/records'
 import { toTripRecord } from '../../core/offline/trip-record'
@@ -16,7 +19,8 @@ export type NewTripInput = Omit<CreateTripInput, 'id'>
 /**
  * The trips on this device, newest change first, straight from Dexie: the
  * list never waits for the network. `refresh()` asks `GET /trips` and
- * replaces the device's rows with the server's live list, then asks the
+ * replaces the device's rows with the server's live list (an edit the
+ * server has not taken yet stays on its trip), then asks the
  * sync loop for every trip's content (the history and the passport read
  * it); `create()` posts
  * a trip with a client id (idempotent on retry) and caches it. A 401 while
@@ -30,6 +34,7 @@ export class TripsStore {
   private readonly online = inject(OnlineStore)
   private readonly session = inject(SessionStore)
   private readonly sync = inject(SyncService)
+  private readonly outbox = inject(OutboxStore)
 
   readonly trips = liveSignal<TripRecord[]>(
     (db) => db.trips.orderBy('updatedAt').reverse().toArray(),
@@ -49,10 +54,14 @@ export class TripsStore {
       const list = await this.api.list()
       const ids = new Set(list.map((trip) => trip.id))
       const db = await this.database
-      await db.transaction('rw', db.trips, async () => {
+      await db.transaction('rw', serverChangeTables(db), async () => {
         const stale = (await db.trips.toCollection().primaryKeys()).filter((id) => !ids.has(id))
         await db.trips.bulkDelete(stale)
-        await db.trips.bulkPut(list.map((trip) => toTripRecord(trip)))
+        await cacheTrips(
+          db,
+          this.outbox,
+          list.map((trip) => toTripRecord(trip))
+        )
       })
       this.failure.set(null)
       // The history and the passport read every trip's stops: bring them now, not at the next sync tick.

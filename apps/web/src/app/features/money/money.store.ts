@@ -1,8 +1,9 @@
 import { Injectable, inject } from '@angular/core'
-import { convertToBase, scaleShares } from '@monkitrips/shared'
+import { scaleShares } from '@monkitrips/shared'
 import { v5 as uuidv5, v7 as uuidv7 } from 'uuid'
 import { CLOCK } from '../../core/offline/clock'
 import type { MonkiTripsDb } from '../../core/offline/db'
+import { withLocalBase } from '../../core/offline/derive-local-row'
 import type { OutboxMutation } from '../../core/offline/mutation'
 import { OFFLINE_DB } from '../../core/offline/offline-db'
 import { OutboxStore } from '../../core/offline/outbox.store'
@@ -426,37 +427,6 @@ export class MoneyStore {
     })
     this.sync.requestPush()
   }
-}
-
-/**
- * The base amount the device can know without the server: identity for the
- * base currency, the typed rate when there is one, otherwise null (waiting
- * for the rate the server attaches on sync).
- */
-function withLocalBase(expense: ExpenseRecord, baseCurrency: string): ExpenseRecord {
-  if (expense.currency === baseCurrency.toUpperCase()) {
-    return {
-      ...expense,
-      fxRate: '1',
-      fxSource: 'identity',
-      fxRateDate: expense.spentOn,
-      baseAmountMinor: expense.amountMinor,
-    }
-  }
-  if (expense.fxRate) {
-    return {
-      ...expense,
-      baseAmountMinor: Number(
-        convertToBase({
-          amountMinor: expense.amountMinor,
-          currency: expense.currency,
-          baseCurrency,
-          rate: expense.fxRate,
-        })
-      ),
-    }
-  }
-  return { ...expense, baseAmountMinor: null }
 }
 
 /** Share rows of `expense` with fresh ids, pending like the expense itself. */
