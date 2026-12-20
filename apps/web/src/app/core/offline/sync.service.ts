@@ -159,18 +159,21 @@ export class SyncService {
    * Fetches what changed since the stored cursor and applies it page by
    * page, each page atomically; after a lost answer it then reads every row
    * again (`META_REREAD`). An expired cursor (410) clears the device's
-   * copy, keeps the outbox and starts over without a cursor.
+   * copy, keeps the outbox and the rows it changes, and starts over without
+   * a cursor.
    */
   async pull(): Promise<void> {
     await this.track(async () => {
+      const owner = await this.meta.get<string>(META_DEVICE_USER)
       try {
-        await this.pullPages()
+        await this.pullPages(owner)
       } catch (error) {
         if (!(error instanceof SyncCursorExpired)) {
           throw error
         }
-        await this.clearCopy()
-        await this.pullPages()
+        if (await this.clearCopy(owner)) {
+          await this.pullPages(owner)
+        }
       }
     })
   }
@@ -267,10 +270,10 @@ export class SyncService {
    * for it, every row from scratch. That second reading never touches the
    * stored cursor: a pull from scratch leaves tombstones out and answers a
    * cursor already past them, while the stored one still brings them.
+   * Writes nothing once the device is not `owner`'s any more.
    */
-  private async pullPages(): Promise<void> {
+  private async pullPages(owner: string | undefined): Promise<void> {
     const entities = syncedEntitiesKey()
-    const owner = await this.meta.get<string>(META_DEVICE_USER)
     let lostRaces = 0
     let upToDate = false
     for (;;) {
@@ -345,27 +348,35 @@ export class SyncService {
 
   /**
    * The device's copy of the trips (never the outbox nor the device facts)
-   * and the cursor. A row with a refused change stays: the server may
-   * never have had it, and then no pull would bring it back.
+   * and the cursor. A row with a change the server has not settled stays:
+   * the server may never have had it, and then no pull would bring it back.
+   * So does its trip, which the next pull drops with all of it when it is
+   * not the account's any more. False, with nothing cleared, when the
+   * device is not `owner`'s any more: the copy is somebody else's.
    */
-  private async clearCopy(): Promise<void> {
+  private async clearCopy(owner: string | undefined): Promise<boolean> {
     const db = await this.database
-    await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
+    return db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
+      if ((await db.meta.get(META_DEVICE_USER))?.value !== owner) {
+        return false
+      }
       const unsettled = await this.outbox.unsettledByRow(db)
-      const refused = (table: SyncTable, id: string) =>
-        unsettled.get(rowKey(table, id))?.syncState === 'failed'
+      const trips = new Set((await db.outbox.toArray()).map((entry) => entry.tripId))
+      const stays = (table: SyncTable, row: SyncRowMap[SyncTable]) =>
+        table === 'expenseShares'
+          ? unsettled
+              .get(rowKey('expenses', (row as ExpenseShareRecord).expenseId))
+              ?.fields.has('shares')
+          : unsettled.has(rowKey(table, row.id)) || (table === 'trips' && trips.has(row.id))
       for (const table of SYNC_TABLES) {
         await db
           .table(table)
-          .filter((row: SyncRowMap[SyncTable]) =>
-            table === 'expenseShares'
-              ? !refused('expenses', (row as ExpenseShareRecord).expenseId)
-              : !refused(table, row.id)
-          )
+          .filter((row: SyncRowMap[SyncTable]) => !stays(table, row))
           .delete()
       }
       // Without a copy everything is read from scratch anyway.
       await db.meta.bulkDelete([META_CURSOR, META_REREAD])
+      return true
     })
   }
 

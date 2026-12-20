@@ -29,6 +29,7 @@
   "E_PUSH_DISABLED": "Notifications are not set up on this server",
   "E_SYNC_CURSOR_EXPIRED": "Your offline copy is too old to update. The app will reload everything",
   "E_ROW_DELETED": "This was deleted meanwhile",
+  "E_CHANGE_TOO_OLD": "This was made more than 90 days ago, so it may have been deleted since. It is saved if you retry it",
   "E_FILE_TOO_LARGE": "The file is too large",
   "E_UNSUPPORTED_FILE": "This kind of file is not supported. Use a PDF or an image",
   "E_STORAGE_UNAVAILABLE": "File storage is not available right now. Try again in a moment",

@@ -53,7 +53,7 @@ export const SYNC_CHANGED_AT_WINDOW_DAYS = LWW_MAX_AGE_MS / 86_400_000
  * How long sync remembers. Tombstones and the stored answers of
  * `POST /sync/push` older than this are purged; a pull cursor older than
  * this answers 410; and a change older than this creates no row, since its
- * tombstone may be gone.
+ * tombstone may be gone, unless the person asks for it again.
  */
 export const SYNC_PURGE_HORIZON_DAYS = 90
 
@@ -100,6 +100,19 @@ export interface SyncMutation {
   id: string
   changes: Record<string, unknown>
   changedAt: string
+  /**
+   * This edits a row the server already had: when it is gone (deleted, its
+   * tombstone purged), the answer is `E_ROW_DELETED` instead of a new row
+   * made of the edited fields. Left out for a creation and for an edit of a
+   * row the server may not have yet; older clients never send it.
+   */
+  existing?: boolean
+  /**
+   * ISO instant the person last asked to send a refused change again. A
+   * creation made before the purge horizon is saved when this is inside it;
+   * a resend nobody asked for never is.
+   */
+  retriedAt?: string
 }
 
 export interface SyncPushInput {

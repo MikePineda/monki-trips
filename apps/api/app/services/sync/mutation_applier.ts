@@ -47,7 +47,10 @@ export interface ApplyWithinOptions {
  *    `E_ROW_NOT_FOUND` (never 403: the trip does not exist for them);
  * 3. `changes` pass the entity's validator, else `E_VALIDATION_ERROR`;
  * 4. a row id that lives in another trip answers `E_ROW_NOT_FOUND`, a
- *    tombstone answers `E_ROW_DELETED`, owner-only fields `E_TRIP_ROLE`;
+ *    tombstone answers `E_ROW_DELETED`, and so does an edit of a row the
+ *    server had (`existing`) and purged; a creation from before the sync
+ *    horizon answers `E_CHANGE_TOO_OLD` until the person asks again;
+ *    owner-only fields answer `E_TRIP_ROLE`;
  * 5. field-level last-write-wins decides what applies (`partial` when a
  *    field lost), derived values are recomputed and never taken from the
  *    client, side effects run, `trip_activity` records the field names.
@@ -289,14 +292,19 @@ export class MutationApplier {
   }
 
   /**
-   * Whether the change was made before the sync horizon. The tombstone and
-   * the stored answer of such a creation may be purged, so a late resend of
-   * it would look new and bring a deleted row back. Reads the instant the
-   * device sent: the clamped one never is that old.
+   * Whether the change was made before the sync horizon, and nobody asked
+   * for it again since. The tombstone and the stored answer of such a
+   * creation may be purged, so a late resend of it would look new and bring
+   * a deleted row back. Reads the instants the device sent: the clamped one
+   * never is that old.
    */
   private isForgotten(mutation: SyncMutation, ctx: DeriveContext): boolean {
-    const madeAt = parseIsoInstant(mutation.changedAt)
-    return madeAt !== null && madeAt.getTime() < syncHorizon(new Date(ctx.now)).getTime()
+    const horizon = syncHorizon(new Date(ctx.now))
+    const asked = [mutation.changedAt, mutation.retriedAt ?? mutation.changedAt]
+    return asked.every((instant) => {
+      const at = parseIsoInstant(instant)
+      return at === null || at.getTime() < horizon.getTime()
+    })
   }
 
   private async applyDelete(
@@ -344,6 +352,10 @@ export class MutationApplier {
     if (current?.deleted_at) {
       throw MutationRejected.code(i18n, 'E_ROW_DELETED', rowToWire(spec, current))
     }
+    if (!current && mutation.existing) {
+      // The tombstone is purged already: the row was there, so this is no creation.
+      throw MutationRejected.code(i18n, 'E_ROW_DELETED')
+    }
     if (!current && !spec.insertable) throw MutationRejected.code(i18n, 'E_ROW_NOT_FOUND')
     if (!current && spec.duplicateOf) {
       // The row already exists under another id: the client adopts the server's row.
@@ -358,7 +370,7 @@ export class MutationApplier {
     }
 
     if (!current && this.isForgotten(mutation, ctx)) {
-      throw MutationRejected.code(i18n, 'E_SYNC_CURSOR_EXPIRED')
+      throw MutationRejected.code(i18n, 'E_CHANGE_TOO_OLD')
     }
 
     // Fields that are not columns (an expense's `shares`) go to the hooks once they win the merge.

@@ -21,6 +21,8 @@ export const syncPushValidator = vine.compile(
           changes: vine.object({}).allowUnknownProperties().optional(),
           // Read per mutation by the applier: a bad instant rejects that mutation alone.
           changedAt: vine.string().trim().maxLength(64),
+          existing: vine.boolean().optional(),
+          retriedAt: vine.string().trim().maxLength(64).optional(),
         })
       )
       .maxLength(SYNC_PUSH_MAX_MUTATIONS),

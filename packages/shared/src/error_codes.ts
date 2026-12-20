@@ -49,6 +49,8 @@ export const ERROR_CODES = {
   E_SYNC_CURSOR_EXPIRED: 410,
   /** The row was deleted; a tombstone always wins over a later edit. */
   E_ROW_DELETED: 410,
+  /** A creation from before the purge horizon: saved only when the person asks for it again (`retriedAt`). */
+  E_CHANGE_TOO_OLD: 410,
 
   // Documents
   E_FILE_TOO_LARGE: 413,

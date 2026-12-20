@@ -66,7 +66,8 @@ export class TripContentStore {
       if (write.entity === 'segment') {
         await this.recomputeEvent(db, String(row['eventId']), now)
       }
-      await this.outbox.enqueueMutation(db, write.tripId, this.mutation(write, 'upsert', now))
+      const mutation = this.mutation(write, 'upsert', now)
+      await this.outbox.enqueueEdit(db, write.tripId, mutation, previous)
     })
     this.sync.requestPush()
   }

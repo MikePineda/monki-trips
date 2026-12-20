@@ -187,7 +187,8 @@ test.group('Sync push', (group) => {
     const result = await pushOne(client, owner, refused)
 
     assert.equal(result.status, 'rejected')
-    assert.equal(result.error?.code, 'E_SYNC_CURSOR_EXPIRED')
+    assert.equal(result.error?.code, 'E_CHANGE_TOO_OLD')
+    assert.include(result.error?.message ?? '', '90 days')
     await dbAssert.assertMissing('stops', { id: refused.id })
     const edit = mutation(
       trip.id,
@@ -196,6 +197,54 @@ test.group('Sync push', (group) => {
       { id: kept.id, ...madeAt(horizon - 1) }
     )
     await pushApplied(client, owner, edit)
+  })
+
+  test('a creation older than the horizon is saved when the person asks for it again', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const day = 24 * 60 * 60_000
+    const daysAgo = (days: number) => new Date(clock.at.getTime() - days * day).toISOString()
+    const old = mutation(trip.id, 'stop', { name: 'Old Pier' }, { changedAt: daysAgo(120) })
+    const refused = await pushOne(client, owner, old)
+    assert.equal(refused.error?.code, 'E_CHANGE_TOO_OLD')
+
+    // Asked for again, but that was too long ago as well: nobody is asking now.
+    const forgotten = await pushOne(client, owner, { ...old, retriedAt: daysAgo(91) })
+    assert.equal(forgotten.error?.code, 'E_CHANGE_TOO_OLD')
+    await dbAssert.assertMissing('stops', { id: old.id })
+
+    await pushApplied(client, owner, { ...old, retriedAt: daysAgo(0) })
+
+    await dbAssert.assertHas('stops', { id: old.id, name: 'Old Pier' })
+  })
+
+  test('an edit of a row the server already had never creates it', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const changes = { title: 'Night market' }
+
+    const edit = await pushOne(
+      client,
+      owner,
+      mutation(trip.id, 'task', changes, { existing: true })
+    )
+    // What a client that does not know the flag sends: the row is created, as before.
+    const without = mutation(trip.id, 'task', changes)
+    await pushApplied(client, owner, without)
+    const known = { ...mutation(trip.id, 'task', { title: 'Market' }), id: without.id }
+    await pushApplied(client, owner, { ...known, existing: true })
+
+    assert.equal(edit.status, 'rejected')
+    assert.equal(edit.error?.code, 'E_ROW_DELETED')
+    await dbAssert.assertCount('tasks', 1)
   })
 
   test('update after delete is rejected', async ({ client, assert }) => {

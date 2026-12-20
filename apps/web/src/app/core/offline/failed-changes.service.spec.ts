@@ -7,6 +7,7 @@ import { blankEvent, blankSegment } from '../../../testing/fake-trip-content'
 import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
 import { fakeTrip } from '../../../testing/fake-trips-api'
 import { expenseRecord, expenseRow } from '../../../testing/money-fixtures'
+import { taskFixture } from '../../../testing/task-fixtures'
 import {
   TEST_NOW,
   TestClock,
@@ -139,6 +140,23 @@ describe('FailedChangesService', () => {
         id,
         payload: { changes: { title: 'Night walk' }, changedAt: EARLIER },
       })
+    })
+
+    it('says when the person asked, so a creation too old to go by itself is saved', async () => {
+      hold()
+      await db.tasks.put(taskFixture({ id: 'k1', syncState: 'failed' }))
+      const id = await refuse({ entity: 'task', id: 'k1', changes: { title: 'Pack' } })
+      expect(await mutationOf(id)).not.toHaveProperty('retriedAt')
+
+      await failed.retry(id)
+      const asked = clock.now
+      expect(await mutationOf(id)).toMatchObject({ changedAt: EARLIER, retriedAt: asked })
+
+      await outbox.markSyncing(id)
+      await outbox.reject(id, 'Refused')
+      clock.advance(1000)
+      await failed.retry(id)
+      expect(await mutationOf(id)).toMatchObject({ changedAt: EARLIER, retriedAt: clock.now })
     })
 
     it('a value fixed on the device since is what goes', async () => {

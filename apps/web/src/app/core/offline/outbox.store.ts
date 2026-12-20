@@ -137,6 +137,29 @@ export class OutboxStore {
   }
 
   /**
+   * Queues an edit (inside the caller's transaction on `outbox`); `before`
+   * is the row as it was, undefined for a new one. The mutation says the
+   * server already had the row (`existing`) when it did: the row was
+   * settled, or only edits that say so wait for it. Not while its creation
+   * is in the outbox, nor for a row the device made up itself.
+   */
+  async enqueueEdit(
+    db: MonkiTripsDb,
+    tripId: string,
+    mutation: OutboxMutation,
+    before: { syncState?: SyncState } | undefined
+  ): Promise<OutboxRecord> {
+    const waiting = (await db.outbox.toArray())
+      .map((entry) => outboxMutation(entry))
+      .filter((other) => other?.entity === mutation.entity && other.id === mutation.id)
+    const existing =
+      waiting.length > 0
+        ? waiting.every((other) => other?.existing === true)
+        : before !== undefined && before.syncState === undefined
+    return this.enqueueMutation(db, tripId, existing ? { ...mutation, existing } : mutation)
+  }
+
+  /**
    * Every row the server has not settled: a mutation on its way, or one it
    * refused that waits for the person. A server row arriving for one of
    * these keeps the device's value of those fields. Keyed by `rowKey`.

@@ -4,6 +4,7 @@ import { retriedChange } from '../../domain/retried-change'
 import { TRIPS_API } from '../api/trips-api'
 import { serverChangeTables } from './apply-server-change'
 import { cacheSnapshot } from './cache-snapshot'
+import { CLOCK } from './clock'
 import type { MonkiTripsDb } from './db'
 import { ENTITY_TABLES } from './entity-tables'
 import { META_CURSOR } from './meta.store'
@@ -32,6 +33,7 @@ interface Change {
 @Injectable({ providedIn: 'root' })
 export class FailedChangesService {
   private readonly database = inject(OFFLINE_DB)
+  private readonly clock = inject(CLOCK)
   private readonly outbox = inject(OutboxStore)
   private readonly sync = inject(SyncService)
   private readonly trips = inject(TRIPS_API)
@@ -42,7 +44,9 @@ export class FailedChangesService {
    * from the outbox, never from the row: that one may hold the server's
    * values, and gets the person's back here. The entry keeps
    * its `mutationId`: the server stores no rejection, so it evaluates the
-   * same id anew. A no-op when the entry was settled elsewhere meanwhile.
+   * same id anew. `retriedAt` says a person asked, which no resend does:
+   * the server then saves even a creation too old to go by itself. A no-op
+   * when the entry was settled elsewhere meanwhile.
    */
   async retry(id: string): Promise<void> {
     const db = await this.database
@@ -57,7 +61,11 @@ export class FailedChangesService {
         const unsettled = await this.outbox.unsettledByRow(db)
         await restoreRow(db, table, mutation.id, unsettled.get(rowKey(table, mutation.id)))
       }
-      await this.outbox.retryIn(db, id, mutation ? await fixed(db, { entry, mutation }) : undefined)
+      const asked = mutation && {
+        ...(await fixed(db, { entry, mutation })),
+        retriedAt: this.clock(),
+      }
+      await this.outbox.retryIn(db, id, asked ?? undefined)
       await settleSyncState(db, entry)
     })
     this.sync.requestSync()

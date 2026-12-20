@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core'
 import type { SyncOp, Traveller } from '@monkitrips/shared'
 import { v7 as uuidv7 } from 'uuid'
 import { CLOCK } from './clock'
+import type { OutboxMutation } from './mutation'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore } from './outbox.store'
 import type { TravellerRecord } from './records'
@@ -19,13 +20,9 @@ export type TravellerChanges = Partial<Pick<Traveller, 'displayName' | 'userId' 
  * The payload of a traveller outbox entry: a `/sync/push` mutation minus
  * `mutationId` and `tripId`, which the entry itself carries.
  */
-export interface TravellerMutationPayload {
+export interface TravellerMutationPayload extends OutboxMutation {
   entity: 'traveller'
-  op: SyncOp
-  id: string
   changes: TravellerChanges
-  /** ISO instant the person made the change. */
-  changedAt: string
 }
 
 /**
@@ -101,7 +98,7 @@ export class TravellersStore {
     }
     const changedAt = this.clock()
     await db.travellers.put({ ...record, displayName, updatedAt: changedAt, syncState: 'pending' })
-    await this.queue(record.tripId, 'upsert', id, { displayName }, changedAt)
+    await this.queue(record.tripId, 'upsert', id, { displayName }, changedAt, record)
   }
 
   async remove(id: string): Promise<void> {
@@ -119,14 +116,14 @@ export class TravellersStore {
     op: SyncOp,
     id: string,
     changes: TravellerChanges,
-    changedAt: string
+    changedAt: string,
+    before?: TravellerRecord
   ): Promise<void> {
+    const db = await this.database
     const payload: TravellerMutationPayload = { entity: 'traveller', op, id, changes, changedAt }
-    await this.outbox.enqueue({
-      tripId,
-      kind: op === 'delete' ? TRAVELLER_DELETE : TRAVELLER_UPSERT,
-      payload,
-    })
+    await db.transaction('rw', db.outbox, () =>
+      this.outbox.enqueueEdit(db, tripId, payload, before)
+    )
     this.sync.requestPush()
   }
 }

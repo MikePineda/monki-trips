@@ -369,6 +369,36 @@ describe('RealSyncApi', () => {
     expect(result.rejected).toHaveLength(2)
   })
 
+  it('says that an edit is of an existing row and when a person asked for a retry', async () => {
+    const { requests, loader } = clientWith({
+      push: () => ({ results: [{ mutationId: 'm1', status: 'applied' }] }),
+    })
+    const said = { existing: true, retriedAt: '2026-11-07T13:00:00.000Z' }
+
+    await new RealSyncApi(loader).push([entry('m1', { ...UPSERT, ...said })])
+
+    expect(requests).toEqual([
+      {
+        route: 'sync.push',
+        options: {
+          body: { mutations: [{ mutationId: 'm1', tripId: 't1', ...UPSERT, ...said }] },
+        },
+      },
+    ])
+  })
+
+  it('a creation too old to go by itself stays on the device with what the server says', async () => {
+    const error = { code: 'E_CHANGE_TOO_OLD', message: 'More than 90 days ago' }
+    const { loader } = clientWith({
+      push: () => ({ results: [{ mutationId: 'm1', status: 'rejected', error }] }),
+    })
+
+    const result = await new RealSyncApi(loader).push([entry('m1', UPSERT)])
+
+    expect(result.conflicts).toEqual([])
+    expect(result.rejected).toEqual([{ id: 'm1', message: 'More than 90 days ago' }])
+  })
+
   it("a new row the server already has under another id gives way to the server's", async () => {
     const { loader } = clientWith({
       push: () => ({
