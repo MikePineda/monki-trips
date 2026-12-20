@@ -775,6 +775,19 @@ export interface Registry {
       rawResponse: ExtractRawResponse<Awaited<ReturnType<import('#controllers/ai_actions_controller').default['revise']>>> | { status: 422; response: { errors: SimpleError[] } }
     }
   }
+  'trips.activity': {
+    methods: ["GET","HEAD"]
+    pattern: '/api/v1/trips/:tripId/activity'
+    types: {
+      body: {}
+      paramsTuple: [ParamValue]
+      params: { tripId: ParamValue }
+      query: ExtractQueryForGet<InferInput<(typeof import('#validators/trip_activity').tripActivityQueryValidator)>>
+      response: ExtractResponse<Awaited<ReturnType<import('#controllers/trip_activity_controller').default['index']>>>
+      errorResponse: ExtractErrorResponse<Awaited<ReturnType<import('#controllers/trip_activity_controller').default['index']>>> | { status: 422; response: { errors: SimpleError[] } }
+      rawResponse: ExtractRawResponse<Awaited<ReturnType<import('#controllers/trip_activity_controller').default['index']>>> | { status: 422; response: { errors: SimpleError[] } }
+    }
+  }
   'trips.members.index': {
     methods: ["GET","HEAD"]
     pattern: '/api/v1/trips/:tripId/members'

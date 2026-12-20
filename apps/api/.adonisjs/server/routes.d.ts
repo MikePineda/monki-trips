@@ -64,6 +64,7 @@ export type ScannedRoutes = {
     'trips.ai.actions.accept': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
     'trips.ai.actions.reject': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
     'trips.ai.actions.revise': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
+    'trips.activity': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.members.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.members.destroy': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
     'trips.destroy': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
@@ -102,6 +103,7 @@ export type ScannedRoutes = {
     'trips.phraseCards.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.ai.conversations.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.ai.conversations.show': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
+    'trips.activity': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.members.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.invitations.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'spa.fallback': { paramsTuple: [...ParamValue[]]; params: {'*': ParamValue[]} }
@@ -133,6 +135,7 @@ export type ScannedRoutes = {
     'trips.phraseCards.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.ai.conversations.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.ai.conversations.show': { paramsTuple: [ParamValue,ParamValue]; params: {'tripId': ParamValue,'id': ParamValue} }
+    'trips.activity': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.members.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'trips.invitations.index': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
     'spa.fallback': { paramsTuple: [...ParamValue[]]; params: {'*': ParamValue[]} }

@@ -85,6 +85,9 @@ const CASES: Record<string, IsolationCase> = {
   'trips.today': {
     request: (c, v, a) => actingAs(c.get(`/api/v1/trips/${v.trip.id}/today`), a),
   },
+  'trips.activity': {
+    request: (c, v, a) => actingAs(c.get(`/api/v1/trips/${v.trip.id}/activity`), a),
+  },
   'trips.export': {
     request: (c, v, a) => actingAs(c.get(`/api/v1/trips/${v.trip.id}/export`), a),
   },

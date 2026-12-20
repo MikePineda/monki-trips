@@ -8,7 +8,7 @@ import type {
 import { ApiFailure, toApiFailure } from './api-failure'
 import type { AcceptedAiAction, AssistantApi, SendAssistantMessage } from './assistant-api'
 import { readAssistantStream } from './assistant-stream'
-import type { FetchLike } from './real-activity-api'
+import type { FetchLike } from './fetch-like'
 import { xsrfToken } from './real-documents-api'
 
 export interface RealAssistantApiOptions {

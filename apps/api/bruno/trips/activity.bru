@@ -1,0 +1,15 @@
+meta {
+  name: Activity feed
+  type: http
+  seq: 71
+}
+
+get {
+  url: {{baseUrl}}/api/v1/trips/{{tripId}}/activity
+  body: none
+  auth: none
+}
+
+params:query {
+  ~cursor: {{activityCursor}}
+}

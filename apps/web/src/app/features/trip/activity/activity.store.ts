@@ -1,5 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core'
-import { ACTIVITY_API, type TripActivityEntry } from '../../../core/api/activity-api'
+import type { TripActivityEntry } from '@monkitrips/shared'
+import { ACTIVITY_API } from '../../../core/api/activity-api'
 import { ApiFailure } from '../../../core/api/api-failure'
 import { OFFLINE_DB } from '../../../core/offline/offline-db'
 import { OnlineStore } from '../../../core/offline/online.store'
@@ -53,8 +54,8 @@ export class ActivityStore {
   private async fetch(tripId: string, cursor: string | null): Promise<void> {
     try {
       const page = await this.api.page(tripId, cursor)
-      await this.cache(tripId, page.entries)
-      this.nextCursor.set(page.nextCursor)
+      const kept = await this.cache(tripId, page.entries)
+      this.nextCursor.set(kept ? page.nextCursor : null)
       this.failure.set(null)
     } catch (error) {
       const failure = toFailure(error)
@@ -64,18 +65,23 @@ export class ActivityStore {
     }
   }
 
-  private async cache(tripId: string, entries: TripActivityEntry[]): Promise<void> {
+  /**
+   * Saves a page and trims the trip to its newest lines. False when the trim
+   * dropped lines of this very page: the device is full, so asking for even
+   * older ones would show nothing.
+   */
+  private async cache(tripId: string, entries: TripActivityEntry[]): Promise<boolean> {
     const db = await this.database
-    await db.transaction('rw', db.activity, async () => {
+    return db.transaction('rw', db.activity, async () => {
       await db.activity.bulkPut(entries.map((entry) => toRecord(tripId, entry)))
       const kept = await db.activity
         .where('[tripId+createdAt]')
         .between([tripId, ''], [tripId, '￿'])
         .reverse()
         .primaryKeys()
-      if (kept.length > ACTIVITY_CACHE_LIMIT) {
-        await db.activity.bulkDelete(kept.slice(ACTIVITY_CACHE_LIMIT))
-      }
+      const dropped = new Set(kept.slice(ACTIVITY_CACHE_LIMIT))
+      await db.activity.bulkDelete([...dropped])
+      return !entries.some((entry) => dropped.has(entry.id))
     })
   }
 }

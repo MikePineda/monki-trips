@@ -220,6 +220,9 @@ router
                   .as('trips.ai.actions.revise')
                   .use(throttleAiRevise)
                 router
+                  .get('trips/:tripId/activity', [controllers.TripActivity, 'index'])
+                  .as('trips.activity')
+                router
                   .get('trips/:tripId/members', [controllers.TripMembers, 'index'])
                   .as('trips.members.index')
                 router

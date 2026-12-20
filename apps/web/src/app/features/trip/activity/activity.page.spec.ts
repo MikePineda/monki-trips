@@ -15,6 +15,7 @@ import type { MonkiTripsDb } from '../../../core/offline/db'
 import { OnlineStore } from '../../../core/offline/online.store'
 import { SessionStore } from '../../../core/session/session.store'
 import ActivityPage from './activity.page'
+import { ACTIVITY_CACHE_LIMIT } from './activity.store'
 
 /** Three changes, newest first; the server pages them two and one. */
 const NEWEST = fakeActivityEntry({
@@ -156,6 +157,24 @@ describe('ActivityPage', () => {
     expect(lines[1]).toContain('yesterday')
     expect(lines[2]).toContain('Someone removed an event')
     expect(lines[2]).toContain('20 Oct')
+  })
+
+  it('stops offering more once older lines no longer fit on the device', async () => {
+    const lines = Array.from({ length: ACTIVITY_CACHE_LIMIT }, (_, index) =>
+      fakeActivityEntry({
+        id: `line-${index}`,
+        createdAt: new Date(Date.UTC(2026, 10, 7, 11) - index * 60_000).toISOString(),
+      })
+    )
+    fakes.activity.pages.set(null, { entries: lines, nextCursor: 'older' })
+    fakes.activity.pages.set('older', { entries: [OLDEST], nextCursor: 'oldest' })
+    const { has, click, until } = await render()
+    await until(() => expect(has('trip.activity.loadMore')).toBe(true))
+
+    await click('trip.activity.loadMore')
+
+    await until(() => expect(has('trip.activity.loadMore')).toBe(false))
+    expect(await db.activity.count()).toBe(ACTIVITY_CACHE_LIMIT)
   })
 
   it('an honest empty state when nothing happened yet', async () => {

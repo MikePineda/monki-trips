@@ -1,6 +1,6 @@
 import type { AssistantStreamEvent } from '@monkitrips/shared'
 import { ApiFailure } from './api-failure'
-import type { FetchLike } from './real-activity-api'
+import type { FetchLike } from './fetch-like'
 import { RealAssistantApi, assistantPath } from './real-assistant-api'
 
 interface Call {

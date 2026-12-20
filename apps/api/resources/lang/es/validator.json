@@ -43,7 +43,8 @@
       "quietHoursDistinct": "Las horas de silencio necesitan un inicio y un final distintos",
       "amount": "{field} debe ser un importe válido para la moneda",
       "currency": "{field} debe ser una moneda ISO 4217",
-      "range": "{field} debe apuntar a uno de los trayectos"
+      "range": "{field} debe apuntar a uno de los trayectos",
+      "cursor": "{field} debe ser uno que devolvió el servidor"
     },
     "fields": {
       "email": "el correo",

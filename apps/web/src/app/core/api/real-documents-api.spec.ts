@@ -1,5 +1,5 @@
 import { ApiFailure } from './api-failure'
-import type { FetchLike } from './real-activity-api'
+import type { FetchLike } from './fetch-like'
 import { RealDocumentsApi, documentFilePath, xsrfToken } from './real-documents-api'
 
 interface Call {
