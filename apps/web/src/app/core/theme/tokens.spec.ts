@@ -111,7 +111,7 @@ describe('tokens.css are in sync with tokens.json', () => {
       )
       expect(face, `${font.family} ${font.weight}`).toBeDefined()
       expect(face).toContain('font-display: swap')
-      expect(face).toContain(`url('/${font.file}')`)
+      expect(face).toContain(`url('./${font.file}')`)
     }
   })
 })

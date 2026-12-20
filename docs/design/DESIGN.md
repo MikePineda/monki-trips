@@ -280,7 +280,7 @@ Material roles in dark (for Stitch, mirrors the table): background/surface `#0F1
 
 ## Typography
 
-Two families from one superfamily, self-hosted woff2 (`apps/web/public/fonts/`, precached by the service worker), `font-display: swap`:
+Two families from one superfamily, self-hosted woff2 (`apps/web/src/fonts/`, hashed by the build, precached by the service worker), `font-display: swap`:
 
 - **IBM Plex Sans** 400 / 500 / 600 for all text. Fallback `"IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif`.
 - **IBM Plex Mono** 400 / 500 for anything that reads like a ticket: IATA codes, times, countdowns, booking references, route chips and the departures-board eyebrows. Fallback `"IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace`.

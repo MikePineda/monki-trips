@@ -47,10 +47,11 @@ The front is built so a redesign touches three places and nothing else
    fails until the two files agree; the spacing scale `space-half`,
    `space-1..8`, the radii, the elevation and the motion tokens live in the
    same file. `public/manifest.webmanifest` takes the light `surface-0`.
-2. **Fonts.** Put the woff2 files and their licences under
-   `apps/web/public/fonts/`, list them in `tokens.json` (`type.fonts`) and
-   in the `@font-face` rules of `styles.css` (`font-display: swap`); the
-   service worker already prefetches `/fonts/**`.
+2. **Fonts.** Put the woff2 files under `apps/web/src/fonts/` and their
+   licences under `apps/web/public/fonts/`, list the files in `tokens.json`
+   (`type.fonts`) and in the `@font-face` rules of `styles.css`
+   (`url('./fonts/…')`, `font-display: swap`): the build emits them hashed
+   under `media/` and the service worker prefetches `/media/*.woff2`.
 3. **Assets.** The mascot under `apps/web/public/mascot/<id>/` (`sheet.svg`
    or `sheet.png`, `sheet.json`, `LICENSE.md`; point `active.json` at it;
    `mascot-sheet.spec.ts` validates the contract) and the stamp artwork
