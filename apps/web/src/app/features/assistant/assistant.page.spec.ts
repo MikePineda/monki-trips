@@ -141,12 +141,14 @@ describe('AssistantPage', () => {
     // Never announced as a finished answer; the focus is back in the composer.
     expect(page.find('assistant.announcer')?.textContent?.trim()).toBe('')
     await page.until(() => expect(document.activeElement).toBe(page.composer()))
-    // The device keeps the partial answer for reading offline.
-    const cached = await db.aiConversations.get('conv-new-1')
-    expect(cached?.messages?.map((message) => message.content)).toEqual([
-      'What do we need tomorrow?',
-      'Pack the ferry ',
-    ])
+    // The device keeps the partial answer for reading offline; it is saved after the screen says so.
+    await vi.waitFor(async () => {
+      const cached = await db.aiConversations.get('conv-new-1')
+      expect(cached?.messages?.map((message) => message.content)).toEqual([
+        'What do we need tomorrow?',
+        'Pack the ferry ',
+      ])
+    })
   })
 
   it('accept pulls and marks the proposal accepted', async () => {
@@ -173,7 +175,7 @@ describe('AssistantPage', () => {
       expect(sync.calls.filter((call) => call.kind === 'pull').length).toBeGreaterThan(pullsBefore)
     )
     // The status survives a reload: the device copy has it too.
-    await page.until(async () =>
+    await vi.waitFor(async () =>
       expect((await db.aiConversations.get('conv-1'))?.actions?.[0]?.status).toBe('accepted')
     )
   })
