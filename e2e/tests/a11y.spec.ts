@@ -5,6 +5,7 @@ import { ApiSession } from '../api-session.ts'
 import { mockAssistantConversation } from '../assistant-mock.ts'
 import { expect, test } from '../fixtures.ts'
 import { openPendingSheet, refuseEventChange } from '../refused-change.ts'
+import { refuseLocalRows } from '../refused-rows.ts'
 import { seedTodayTrip } from '../today-trip.ts'
 import { signIn } from '../sign-in.ts'
 
@@ -260,11 +261,40 @@ function signedInScreens(t: Arranged): Screen[] {
       open: go('/styleguide', (p) => p.getByTestId('styleguide.components')),
     },
     {
-      // Last: the refused change stays on the device and in every header after it.
+      // From here on: the refused change stays on the device and in every header after it.
       name: 'pending sheet',
       open: async (page) => {
         await refuseEventChange(page, t.tripId, t.eventId)
         await visible((await openPendingSheet(page)).getByTestId('pending.item'))
+      },
+    },
+    {
+      name: 'plan with a refused change',
+      open: go(`${trip}/plan`, (p) =>
+        p.getByTestId('plan.event').filter({ hasText: 'Needs attention' })
+      ),
+    },
+    {
+      name: 'event sheet with a refused change',
+      open: go(`${trip}/plan/e/${t.eventId}`, (p) =>
+        p.getByRole('dialog').getByTestId('events.detail.review')
+      ),
+    },
+    {
+      name: 'today with a refused change',
+      open: async (page) => {
+        // The refused time never happened, so that event is not the next one: mark them all.
+        await refuseLocalRows(page, 'events')
+        await page.goto(`${trip}/today`)
+        await visible(page.getByTestId('today.next.sync'))
+      },
+    },
+    {
+      name: 'tasks with a refused change',
+      open: async (page) => {
+        await refuseLocalRows(page, 'tasks')
+        await page.goto(`${trip}/more/tasks`)
+        await visible(page.getByTestId('ui.checkRow.refused'))
       },
     },
   ]
