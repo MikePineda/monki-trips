@@ -1,5 +1,5 @@
 import type { OutboxMutation } from './mutation'
-import { HOLD_ATTEMPTS, freeEntries } from './outbox-queue'
+import { HOLD_ATTEMPTS, SEND_LEASE_MS, freeEntries, isAbandoned, leaseEnd } from './outbox-queue'
 import type { OutboxRecord } from './records'
 
 function entry(
@@ -48,5 +48,39 @@ describe('freeEntries', () => {
     const notes = entry('notes', { entity: 'emergency', id: 't1', changes: { notes: 'x' } })
 
     expect(free(trip, notes)).toEqual(['trip', 'notes'])
+  })
+
+  it('a change being sent is never free itself, and holds its row and what names it, whatever the order', () => {
+    const syncing = { state: 'syncing' } as const
+    const older = entry('older', { entity: 'event', id: 'e1', changes: { title: 'Older' } })
+    const flight = {
+      ...entry('flight', { entity: 'event', id: 'e1', changes: { title: 'Flight' } }),
+      ...syncing,
+    }
+    const leg = entry('leg', { entity: 'segment', id: 'g1', changes: { eventId: 'e1' } })
+    const seat = entry('seat', { entity: 'seat', id: 's1', changes: { segmentId: 'g1' } })
+
+    expect(free(older, flight, leg, seat, tour)).toEqual(['tour'])
+  })
+})
+
+describe('leaseEnd', () => {
+  const sending = entry('sending', { entity: 'event', id: 'e1', changes: {} })
+
+  it('a change being sent is taken for abandoned a while after it left', () => {
+    const sentAt = '2026-11-07T12:00:00.000Z'
+
+    expect(Date.parse(leaseEnd({ ...sending, sentAt })) - Date.parse(sentAt)).toBe(SEND_LEASE_MS)
+  })
+
+  it('one an earlier version was sending says no time: its lease is over', () => {
+    expect(leaseEnd(sending)).toBe(sending.createdAt)
+  })
+
+  it('a clock set back since it left does not keep it for longer', () => {
+    const sentAt = '2026-11-07T12:00:00.000Z'
+    const at = (ms: number) => isAbandoned({ ...sending, sentAt }, Date.parse(sentAt) + ms)
+
+    expect([-1, 0, SEND_LEASE_MS - 1, SEND_LEASE_MS].map(at)).toEqual([true, false, false, true])
   })
 })

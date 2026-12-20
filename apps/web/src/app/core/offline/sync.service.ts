@@ -447,12 +447,15 @@ export class SyncService {
     await this.recover()
     let sent = false
     let answered = true
-    for (let next = await this.outbox.nextToSend(); next; next = await this.outbox.nextToSend()) {
-      answered = (await this.maySend()) && (await this.send(next))
-      if (!answered) {
+    while (answered) {
+      const allowed = await this.maySend()
+      const next = allowed ? await this.outbox.claimNext() : undefined
+      if (!next) {
+        answered = allowed
         break
       }
-      sent = true
+      answered = await this.send(next)
+      sent ||= answered
     }
     if (sent) {
       await this.trigger(() => this.pull())
@@ -477,16 +480,17 @@ export class SyncService {
     }
   }
 
-  /** Sends one mutation; false when there was no answer (retry later). */
+  /** Sends one mutation, claimed already; false when there was no answer (retry later). */
   private async send(mutation: OutboxRecord): Promise<boolean> {
     const tried = this.trying
-    await this.outbox.markSyncing(mutation.id)
     let result: SyncPushResult
     try {
       result = await this.ask(() => this.api.push([{ ...mutation, state: 'syncing' }]))
     } catch (error) {
-      await this.unanswered(mutation.id, tried)
-      if (error instanceof ApiFailure && error.is('E_BAD_CSRF_TOKEN')) {
+      const staleToken = error instanceof ApiFailure && error.is('E_BAD_CSRF_TOKEN')
+      // The server is there: with a new token the change goes at the end of its first backoff.
+      await this.unanswered(mutation.id, tried && !staleToken)
+      if (staleToken) {
         // What a push of an expired session gets: a pull renews the token, or gets the 401.
         await this.trigger(() => this.pull())
       }

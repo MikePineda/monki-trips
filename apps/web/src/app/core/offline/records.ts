@@ -227,6 +227,8 @@ export interface OutboxRecord {
   createdAt: string
   /** ISO timestamp before which the entry is not resent; null = now. */
   nextAttemptAt: string | null
+  /** When the request that carries it left; only while `syncing`. */
+  sentAt?: string
   /** The server's message when failed. */
   error: string | null
   /**
