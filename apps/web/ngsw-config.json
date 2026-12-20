@@ -16,7 +16,7 @@
           "!/sw.js",
           "/i18n/*.json",
           "/sprite/*.svg",
-          "/fonts/**",
+          "/media/*.woff2",
           "/mascot/**"
         ]
       }

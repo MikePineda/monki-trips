@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { join, matchesGlob } from 'node:path'
 
 /**
  * Guards the static PWA configuration: the manifest that makes the app
@@ -107,10 +107,37 @@ describe('service worker config', () => {
         '/i18n/*.json',
         '/*.js',
         '/sprite/*.svg',
-        '/fonts/**',
+        '/media/*.woff2',
         '/mascot/**',
       ])
     )
+  })
+
+  it('prefetches the fonts of media/ but not MapLibre, which lives there too and cannot work offline', () => {
+    const globs = app?.resources.files.filter((glob) => !glob.startsWith('!')) ?? []
+    const prefetched = (path: string) => globs.some((glob) => matchesGlob(path, glob))
+
+    expect(prefetched('/media/ibm-plex-sans-latin-400-normal-ZK3A2D4Q.woff2')).toBe(true)
+    expect(prefetched('/worker-ODYVWFXF.js')).toBe(true)
+    expect(prefetched('/media/maplibre-gl-O4I2XNPN.mjs')).toBe(false)
+    expect(prefetched('/media/maplibre-gl-worker-CMQPEC4T.mjs')).toBe(false)
+    expect(prefetched('/media/maplibre-gl-VFZW73WP.css')).toBe(false)
+  })
+
+  it('every font goes through the bundler, so its file name changes with its content', () => {
+    const styles = readFileSync(join(webRoot, 'src/styles.css'), 'utf8')
+    const urls = [...styles.matchAll(/url\('([^']+\.woff2)'\)/g)].map((match) => match[1])
+
+    expect(urls).toHaveLength(5)
+    for (const url of urls) {
+      expect(url).toMatch(/^\.\/fonts\//)
+      expect(existsSync(join(webRoot, 'src', url)), url).toBe(true)
+    }
+    // Only the licences are copied as they are.
+    expect(readdirSync(join(webRoot, 'public/fonts')).sort()).toEqual([
+      'LICENSE-ibm-plex-mono.txt',
+      'LICENSE-ibm-plex-sans.txt',
+    ])
   })
 
   it('leaves sw.js out of the hashed assets so the browser always fetches it', () => {

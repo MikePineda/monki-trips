@@ -758,7 +758,7 @@ Every route has a name; `npm run codegen` writes the Tuyau registry to
 | Files                                                                                                                              | Cache-Control                              |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `index.html`, `ngsw-worker.js`, `ngsw.json`, `sw.js`, `manifest.webmanifest`, `safety-worker.js`, `worker-basic.min.js`, `/i18n/*` | `no-cache` + `CDN-Cache-Control: no-store` |
-| content-hashed bundles (`name-HASH.ext`)                                                                                           | `public, max-age=31536000, immutable`      |
+| bundler output at the root or in `media/` with an 8-character hash (`main-HASH.js`, `chunk-HASH.js`, `media/font-HASH.woff2`)      | `public, max-age=31536000, immutable`      |
 | anything else in `public/`                                                                                                         | `public, max-age=3600`                     |
 
 ## Database
