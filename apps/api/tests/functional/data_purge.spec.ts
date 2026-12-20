@@ -1232,7 +1232,40 @@ test.group('Data purge | sync', (group) => {
     const again = await pushOne(client, user, stop)
 
     assert.equal(again.status, 'rejected')
-    assert.equal(again.error?.code, 'E_SYNC_CURSOR_EXPIRED')
+    assert.equal(again.error?.code, 'E_CHANGE_TOO_OLD')
+    assert.isFalse(await exists('stops', stop.id))
+  })
+
+  test('an edit of a row the server had does not bring the row back after its purge', async ({
+    client,
+    assert,
+  }) => {
+    const user = await makeUser()
+    const trip = await makeTrip(user)
+    const stop = mutation(
+      trip.id,
+      'stop',
+      { name: 'Harbour Town' },
+      { changedAt: OLD.toISOString() }
+    )
+    clock.at = at(-95 * DAY)
+    await pushApplied(client, user, stop)
+    await db.from('stops').where('id', stop.id).update({ deleted_at: OLD })
+    clock.at = NOW
+    await runDataPurge(NOW)
+    assert.isFalse(await exists('stops', stop.id))
+
+    // Made offline on a device that had the row, well inside the horizon.
+    const edit = mutation(
+      trip.id,
+      'stop',
+      { name: 'Harbour City' },
+      { id: stop.id, changedAt: at(-85 * DAY).toISOString(), existing: true }
+    )
+    const answer = await pushOne(client, user, edit)
+
+    assert.equal(answer.status, 'rejected')
+    assert.equal(answer.error?.code, 'E_ROW_DELETED')
     assert.isFalse(await exists('stops', stop.id))
   })
 

@@ -16,6 +16,13 @@ export interface OutboxMutation {
   changes: Record<string, unknown>
   /** ISO instant. */
   changedAt: string
+  /**
+   * An edit of a row the server already had: when it is gone there, the
+   * server says so instead of making a new one (`OutboxStore.enqueueEdit`).
+   */
+  existing?: true
+  /** ISO instant the person last asked to send this refused change again. */
+  retriedAt?: string
 }
 
 /** The outbox `kind` of a mutation, for the "Pending" sheet and specs: `task.upsert`. */

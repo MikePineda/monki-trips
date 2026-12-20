@@ -197,13 +197,12 @@ export class TasksStore {
         throw new Error(`Task not found on this device: ${id}`)
       }
       await db.tasks.put({ ...task, ...changes, updatedAt: now, syncState: 'pending' })
-      await this.outbox.enqueueMutation(db, task.tripId, {
-        entity: 'task',
-        op: 'upsert',
-        id,
-        changes: { ...changes },
-        changedAt: now,
-      })
+      await this.outbox.enqueueEdit(
+        db,
+        task.tripId,
+        { entity: 'task', op: 'upsert', id, changes: { ...changes }, changedAt: now },
+        task
+      )
     })
     this.sync.requestPush()
   }

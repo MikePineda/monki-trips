@@ -307,13 +307,12 @@ export class MoneyStore {
           baseCurrency
         )
         await db.expenses.put(local)
-        await this.outbox.enqueueMutation(db, current.tripId, {
-          entity: 'expense',
-          op: 'upsert',
-          id,
-          changes: sent,
-          changedAt: now,
-        })
+        await this.outbox.enqueueEdit(
+          db,
+          current.tripId,
+          { entity: 'expense', op: 'upsert', id, changes: sent, changedAt: now },
+          current
+        )
       }
     )
     this.sync.requestPush()
@@ -393,13 +392,12 @@ export class MoneyStore {
         updatedAt: now,
         syncState: 'pending',
       })
-      await this.outbox.enqueueMutation(db, category.tripId, {
-        entity: 'budget_category',
-        op: 'upsert',
-        id,
-        changes: { budgetMinor },
-        changedAt: now,
-      })
+      await this.outbox.enqueueEdit(
+        db,
+        category.tripId,
+        { entity: 'budget_category', op: 'upsert', id, changes: { budgetMinor }, changedAt: now },
+        category
+      )
     })
     this.sync.requestPush()
   }

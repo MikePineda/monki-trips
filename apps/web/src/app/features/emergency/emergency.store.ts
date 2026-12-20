@@ -66,13 +66,12 @@ export class EmergencyStore {
         updatedAt: now,
         syncState: 'pending',
       })
-      await this.outbox.enqueueMutation(db, tripId, {
-        entity: 'emergency',
-        op: 'upsert',
-        id: tripId,
-        changes,
-        changedAt: now,
-      })
+      await this.outbox.enqueueEdit(
+        db,
+        tripId,
+        { entity: 'emergency', op: 'upsert', id: tripId, changes, changedAt: now },
+        current
+      )
     })
     if (keys.length > 0) {
       this.sync.requestPush()

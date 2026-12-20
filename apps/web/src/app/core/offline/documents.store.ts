@@ -197,13 +197,12 @@ export class DocumentsStore {
       }
       const next: DocRecord = { ...document, ...changes, updatedAt: now, syncState: 'pending' }
       await db.docs.put(next)
-      await this.outbox.enqueueMutation(db, document.tripId, {
-        entity: 'document',
-        op: 'upsert',
-        id,
-        changes: { ...changes },
-        changedAt: now,
-      })
+      await this.outbox.enqueueEdit(
+        db,
+        document.tripId,
+        { entity: 'document', op: 'upsert', id, changes: { ...changes }, changedAt: now },
+        document
+      )
       await this.reconcilePrint(db, next)
     })
     this.sync.requestPush()

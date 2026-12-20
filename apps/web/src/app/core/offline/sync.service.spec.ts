@@ -16,6 +16,7 @@ import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
 import {
   META_CURSOR,
+  META_DEVICE_USER,
   META_LAST_PULL_AT,
   META_SESSION,
   META_SYNCED_ENTITIES,
@@ -28,7 +29,13 @@ import { SyncCursorExpired } from './sync-api'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import { SyncService } from './sync.service'
 import { toEventRecord } from './event-record'
-import { blankEvent, blankSeat, blankSegment, blankStop } from '../../../testing/fake-trip-content'
+import {
+  DEMO_TRIP_RECORD,
+  blankEvent,
+  blankSeat,
+  blankSegment,
+  blankStop,
+} from '../../../testing/fake-trip-content'
 import { toSeatRecord } from './seat-record'
 import { toSegmentRecord } from './segment-record'
 import { toStopRecord } from './stop-record'
@@ -649,17 +656,19 @@ describe('SyncService', () => {
     expect(api.calls[1]).toEqual({ kind: 'pull', cursor: 'fake-1' })
   })
 
-  it('expired cursor wipes the cache but keeps the outbox', async () => {
+  it('expired cursor wipes the cache but keeps the outbox and the rows it still changes', async () => {
     await meta.set(META_CURSOR, 'stale-cursor')
     await meta.set(META_SYNCED_ENTITIES, syncedEntitiesKey())
     await db.events.put(toEventRecord(blankEvent({ id: 'cached', tripId: 'trip-1' })))
+    const mine = toEventRecord(blankEvent({ id: 'mine', tripId: 'trip-1', title: 'Mine' }))
+    await db.events.put({ ...mine, syncState: 'pending' })
     const queued = await outbox.enqueue({
       tripId: 'trip-1',
       kind: 'event.upsert',
       payload: {
         entity: 'event',
         op: 'upsert',
-        id: 'cached',
+        id: 'mine',
         changes: { title: 'Mine' },
         changedAt: clock.now,
       },
@@ -678,6 +687,7 @@ describe('SyncService', () => {
     ])
     expect(await db.events.get('cached')).toBeUndefined()
     expect(await db.events.get('fresh')).toBeDefined()
+    expect(await db.events.get('mine')).toMatchObject({ title: 'Mine', syncState: 'pending' })
     expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending' })
     expect(await meta.get(META_CURSOR)).toBe('fake-1')
   })
@@ -1060,6 +1070,55 @@ describe('SyncService', () => {
       await sync.pull()
 
       expect((await db.tasks.toArray()).map((task) => task.id)).toEqual(['k1'])
+    })
+
+    it('a new expense waiting to go survives a 410 with its split, in its trip', async () => {
+      const split = { tripId: 't1', travellerId: 'v1', shareMinor: 1250, updatedAt: clock.now }
+      await db.trips.put({ ...DEMO_TRIP_RECORD, id: 't1' })
+      await db.expenses.bulkPut([EXPENSE, { ...SERVER_EXPENSE, id: 'x2' }])
+      await db.expenseShares.bulkPut([
+        { ...split, id: 's1', expenseId: 'x1' },
+        { ...split, id: 's2', expenseId: 'x2' },
+      ])
+      await outbox.enqueueMutation(db, 't1', {
+        entity: 'expense',
+        op: 'upsert',
+        id: 'x1',
+        changes: { amountMinor: 1250, shares: [{ id: 's1', travellerId: 'v1', shareMinor: 1250 }] },
+        changedAt: clock.now,
+      })
+      await outbox.enqueueMutation(db, 't1', {
+        ...edit({ description: 'Dinner' }, 'x2'),
+        entity: 'expense',
+      })
+      api.failNextPullWith(new SyncCursorExpired())
+
+      await sync.pull()
+
+      expect((await db.expenses.toArray()).map((row) => row.id)).toEqual(['x1', 'x2'])
+      // The split of the other one is the server's: the pull brings it.
+      expect((await db.expenseShares.toArray()).map((share) => share.id)).toEqual(['s1'])
+
+      // Out of the trip meanwhile: what was kept leaves with it.
+      api.queuePullTripIds(['t2'])
+      await sync.pull()
+      expect(await db.expenses.count()).toBe(0)
+    })
+
+    it('a 410 answered to the account that was here before clears nothing of the next one', async () => {
+      await meta.set(META_DEVICE_USER, 'before')
+      await db.tasks.put(TASK)
+      vi.spyOn(api, 'pull').mockImplementationOnce(async () => {
+        await db.meta.put({ key: META_DEVICE_USER, value: 'after' })
+        await db.meta.put({ key: META_CURSOR, value: 'theirs' })
+        throw new SyncCursorExpired()
+      })
+
+      await sync.pull()
+
+      expect(await db.tasks.get('k1')).toEqual(TASK)
+      expect(await meta.get(META_CURSOR)).toBe('theirs')
+      expect(api.calls).toEqual([])
     })
 
     it('a deletion the server accepts takes the older refused changes of the row along', async () => {
