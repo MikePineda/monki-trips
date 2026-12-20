@@ -11,6 +11,12 @@ import {
 } from '@angular/forms/signals'
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco'
 import { v7 as uuidv7 } from 'uuid'
+import {
+  coordinatesModel,
+  coordinatesOf,
+  coordinatesRules,
+  type CoordinatesModel,
+} from '../../core/forms/coordinates'
 import { fieldError } from '../../core/forms/field-error'
 import type { StopRecord } from '../../core/offline/records'
 import { TripContentStore } from '../../core/offline/trip-content.store'
@@ -37,7 +43,7 @@ export interface StopSheetData {
   nextPosition: number
 }
 
-interface StopModel {
+interface StopModel extends CoordinatesModel {
   name: string
   countryCode: string
   tz: string
@@ -46,8 +52,8 @@ interface StopModel {
 }
 
 /**
- * One stop of the trip (a place you stay in): name, country, time zone
- * and dates. Saves through the outbox; deleting puts a toast with undo.
+ * One stop of the trip (a place you stay in): name, country, time zone,
+ * dates and, for the map and the weather, its coordinates. Saves through the outbox; deleting puts a toast with undo.
  */
 @Component({
   selector: 'app-stop-sheet',
@@ -125,6 +131,35 @@ interface StopModel {
               />
             </mk-field>
           </mk-row>
+          <mk-row gap="2" align="start">
+            <mk-field
+              mkRowGrow
+              [label]="'trip.stop.lat' | transloco"
+              [hint]="'trip.stop.coordinatesHint' | transloco"
+              [error]="fieldError(form.lat)"
+            >
+              <input
+                mkInput
+                type="number"
+                step="any"
+                [formField]="form.lat"
+                data-testid="trip.stop.lat"
+              />
+            </mk-field>
+            <mk-field
+              mkRowGrow
+              [label]="'trip.stop.lng' | transloco"
+              [error]="fieldError(form.lng)"
+            >
+              <input
+                mkInput
+                type="number"
+                step="any"
+                [formField]="form.lng"
+                data-testid="trip.stop.lng"
+              />
+            </mk-field>
+          </mk-row>
           <button mk-button size="block" type="submit" data-testid="trip.stop.submit">
             {{ 'trip.stop.save' | transloco }}
           </button>
@@ -160,6 +195,7 @@ export class StopSheet {
     tz: this.data.stop?.tz ?? this.data.defaultTz,
     arriveOn: this.data.stop?.arriveOn ?? '',
     departOn: this.data.stop?.departOn ?? '',
+    ...coordinatesModel(this.data.stop),
   })
   protected readonly form = form(this.model, (path) => {
     required(path.name)
@@ -173,6 +209,7 @@ export class StopSheet {
         ? { kind: 'endsBeforeStart' }
         : undefined
     )
+    coordinatesRules(path.lat, path.lng)
   })
 
   protected async save(event: Event): Promise<void> {
@@ -186,6 +223,7 @@ export class StopSheet {
         tz: next.tz,
         arriveOn: next.arriveOn || null,
         departOn: next.departOn || null,
+        ...coordinatesOf(next),
       }
       const changes: Record<string, unknown> = {}
       for (const [field, value] of Object.entries(wanted)) {

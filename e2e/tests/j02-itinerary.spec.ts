@@ -57,6 +57,8 @@ test.describe('J02 itinerary', () => {
     await stopSheet.getByTestId('trip.stop.tz').selectOption('Asia/Bangkok')
     await stopSheet.getByTestId('trip.stop.arriveOn').fill('2027-03-01')
     await stopSheet.getByTestId('trip.stop.departOn').fill('2027-03-05')
+    await stopSheet.getByTestId('trip.stop.lat').fill('-10.25')
+    await stopSheet.getByTestId('trip.stop.lng').fill('120.75')
     await stopSheet.getByTestId('trip.stop.submit').click()
     await expect(page.getByTestId('trip.summary.route')).toContainText('Port Vellmar')
     await expect(page.getByTestId('trip.summary.stop')).toHaveCount(1)
@@ -121,7 +123,9 @@ test.describe('J02 itinerary', () => {
     const api = await ApiSession.signIn(solo)
     try {
       const snapshot = await api.snapshot(tripId)
-      expect(snapshot.stops.map((stop) => stop.name)).toEqual(['Port Vellmar'])
+      expect(snapshot.stops.map((stop) => [stop.name, stop.lat, stop.lng])).toEqual([
+        ['Port Vellmar', -10.25, 120.75],
+      ])
       expect(snapshot.events.map((event) => [event.kind, event.title, event.startsOn])).toEqual(
         expect.arrayContaining([
           ['tour', 'Harbour walk', '2027-03-02'],

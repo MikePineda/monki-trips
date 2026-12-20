@@ -107,6 +107,23 @@ describe('EventFormSheet', () => {
     expect(await queued()).toEqual([{ phone: null }])
   })
 
+  it('refuses half a coordinate pair or one off the globe, like a stop does', async () => {
+    const { error, fill, submit, queued } = await render(INN)
+
+    await fill('lng', '-180.5')
+    await submit()
+
+    expect(error('lat')).toBe('This field is required')
+    expect(error('lng')).toBe('The minimum is -180')
+    expect(await queued()).toEqual([])
+
+    await fill('lat', '10.25')
+    await fill('lng', '120.75')
+    await submit()
+
+    expect(await queued()).toEqual([{ lat: 10.25, lng: 120.75 }])
+  })
+
   it('a row saved before phones existed never sends one, so a newer number survives the edit', async () => {
     const { phone, ...older } = INN
     void phone
