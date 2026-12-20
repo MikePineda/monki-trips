@@ -5,14 +5,30 @@ import { backoffMs } from '../../domain/sync-backoff'
 import { CLOCK } from './clock'
 import { OFFLINE_DB } from './offline-db'
 import type { MonkiTripsDb } from './db'
+import { ENTITY_TABLES } from './entity-tables'
 import { liveSignal } from './live'
 import { mutationKind, outboxMutation, type OutboxMutation } from './mutation'
-import type { OutboxRecord } from './records'
+import type { OutboxRecord, SyncState, SyncTable } from './records'
 
 export interface OutboxEntryInput {
   tripId: string
   kind: string
   payload: unknown
+}
+
+/** What the outbox still holds for one row: the fields it changes and how the row stands. */
+export interface UnsettledRow {
+  /** Wire field names; `*` when the row's deletion is in the outbox. */
+  fields: ReadonlySet<string>
+  /** `failed` as soon as one of the row's changes was refused. */
+  syncState: SyncState
+}
+
+export type UnsettledRows = ReadonlyMap<string, UnsettledRow>
+
+/** A row across tables: a trip and its emergency information share their id. */
+export function rowKey(table: SyncTable | undefined, id: string): string {
+  return `${table}:${id}`
 }
 
 /**
@@ -90,27 +106,24 @@ export class OutboxStore {
   }
 
   /**
-   * Rows with a mutation still on its way (pending or syncing), with the
-   * fields those mutations change; a delete lists every field (`*`).
+   * Rows with a mutation still on its way (pending or syncing), by row id,
+   * with the fields those mutations change; a delete lists every field (`*`).
    */
-  async pendingFieldsByRow(db: MonkiTripsDb): Promise<Map<string, Set<string>>> {
+  async pendingFieldsByRow(db: MonkiTripsDb): Promise<Map<string, ReadonlySet<string>>> {
     const entries = await db.outbox.where('state').anyOf('pending', 'syncing').toArray()
-    const byRow = new Map<string, Set<string>>()
-    for (const entry of entries) {
-      const mutation = outboxMutation(entry)
-      if (!mutation) {
-        continue
-      }
-      const fields = byRow.get(mutation.id) ?? new Set<string>()
-      if (mutation.op === 'delete') {
-        fields.add('*')
-      }
-      for (const field of Object.keys(mutation.changes)) {
-        fields.add(field)
-      }
-      byRow.set(mutation.id, fields)
-    }
-    return byRow
+    const rows = unsettledRows(entries, (mutation) => mutation.id)
+    return new Map([...rows].map(([id, row]) => [id, row.fields]))
+  }
+
+  /**
+   * Every row the server has not settled: a mutation on its way, or one it
+   * refused that waits for the person. A server row arriving for one of
+   * these keeps the device's value of those fields. Keyed by `rowKey`.
+   */
+  async unsettledByRow(db: MonkiTripsDb): Promise<UnsettledRows> {
+    return unsettledRows(await db.outbox.toArray(), (mutation) =>
+      rowKey(ENTITY_TABLES[mutation.entity], mutation.id)
+    )
   }
 
   /** The oldest pending entry whose backoff has elapsed. */
@@ -134,6 +147,11 @@ export class OutboxStore {
     return this.move(id, 'acknowledged')
   }
 
+  /** `acknowledge` inside the caller's transaction. */
+  acknowledgeIn(db: MonkiTripsDb, id: string): Promise<void> {
+    return this.moveIn(db, id, 'acknowledged')
+  }
+
   /** The server refused it (4xx): kept as failed with the server's message. */
   reject(id: string, message: string): Promise<void> {
     return this.move(id, 'rejected', { error: message })
@@ -147,14 +165,36 @@ export class OutboxStore {
     }))
   }
 
-  /** User action on a failed entry: send it again now, attempts start over. */
-  retry(id: string): Promise<void> {
-    return this.move(id, 'retry', { attempts: 0, nextAttemptAt: null, error: null })
+  /**
+   * User action on a failed entry: send it again now, attempts start over.
+   * The "Pending" sheet goes through `FailedChangesService`, which also
+   * sends the row's current values.
+   */
+  async retry(id: string): Promise<void> {
+    await this.retryIn(await this.database, id)
   }
 
-  /** User action on a failed entry: drop it. */
-  discard(id: string): Promise<void> {
-    return this.move(id, 'discard')
+  /** `retry` inside the caller's transaction, sending `payload` instead when given. */
+  retryIn(db: MonkiTripsDb, id: string, payload?: OutboxMutation): Promise<void> {
+    return this.moveIn(db, id, 'retry', {
+      attempts: 0,
+      nextAttemptAt: null,
+      error: null,
+      ...(payload ? { payload } : {}),
+    })
+  }
+
+  /**
+   * User action on a failed entry: drop it. Only the entry: the row keeps
+   * its refused values. `FailedChangesService` also puts the server's back.
+   */
+  async discard(id: string): Promise<void> {
+    await this.discardIn(await this.database, id)
+  }
+
+  /** `discard` inside the caller's transaction. */
+  discardIn(db: MonkiTripsDb, id: string): Promise<void> {
+    return this.moveIn(db, id, 'discard')
   }
 
   /** Boot: entries left `syncing` by a crash go back to pending. */
@@ -173,7 +213,15 @@ export class OutboxStore {
     event: OutboxEvent,
     changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {}
   ): Promise<void> {
-    const db = await this.database
+    await this.moveIn(await this.database, id, event, changes)
+  }
+
+  private async moveIn(
+    db: MonkiTripsDb,
+    id: string,
+    event: OutboxEvent,
+    changes: Partial<OutboxRecord> | ((entry: OutboxRecord) => Partial<OutboxRecord>) = {}
+  ): Promise<void> {
     await db.transaction('rw', db.outbox, async () => {
       const entry = await db.outbox.get(id)
       if (!entry) {
@@ -203,8 +251,35 @@ export class OutboxStore {
   }
 }
 
+/** The rows these entries still change. */
+function unsettledRows(
+  entries: readonly OutboxRecord[],
+  keyOf: (mutation: OutboxMutation) => string
+): Map<string, UnsettledRow> {
+  const rows = new Map<string, { fields: Set<string>; syncState: SyncState }>()
+  for (const entry of entries) {
+    const mutation = outboxMutation(entry)
+    if (!mutation) {
+      continue
+    }
+    const key = keyOf(mutation)
+    const row = rows.get(key) ?? { fields: new Set<string>(), syncState: 'pending' as SyncState }
+    if (mutation.op === 'delete') {
+      row.fields.add('*')
+    }
+    for (const field of Object.keys(mutation.changes)) {
+      row.fields.add(field)
+    }
+    if (entry.state === 'failed') {
+      row.syncState = 'failed'
+    }
+    rows.set(key, row)
+  }
+  return rows
+}
+
 /** Oldest first; UUIDv7 ids break ties within the same instant. */
-function fifo(entries: OutboxRecord[]): OutboxRecord[] {
+export function fifo(entries: OutboxRecord[]): OutboxRecord[] {
   return [...entries].sort(
     (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   )

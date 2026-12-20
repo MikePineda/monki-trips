@@ -8,7 +8,7 @@ import {
 } from '../../../testing/offline-testing'
 import { IllegalOutboxTransition } from '../../domain/outbox-transition'
 import type { MonkiTripsDb } from './db'
-import { OutboxStore } from './outbox.store'
+import { OutboxStore, rowKey } from './outbox.store'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import { SyncService } from './sync.service'
 
@@ -227,5 +227,37 @@ describe('OutboxStore', () => {
       expect(outbox.failedCount()).toBe(1)
       expect(outbox.failed().map((entry) => entry.id)).toEqual([b.id])
     })
+  })
+
+  it('unsettled rows list what is on its way and what was refused, a trip apart from its emergency info', async () => {
+    const change = { op: 'upsert', changedAt: clock.now } as const
+    await outbox.enqueueMutation(db, 't1', {
+      ...change,
+      entity: 'trip',
+      id: 't1',
+      changes: { name: 'Demo loop' },
+    })
+    const refused = await outbox.enqueueMutation(db, 't1', {
+      ...change,
+      entity: 'emergency',
+      id: 't1',
+      changes: { notes: 'x' },
+    })
+    await outbox.markSyncing(refused.id)
+    await outbox.reject(refused.id, 'No')
+
+    const rows = await outbox.unsettledByRow(db)
+
+    expect(rows.get(rowKey('trips', 't1'))).toEqual({
+      fields: new Set(['name']),
+      syncState: 'pending',
+    })
+    expect(rows.get(rowKey('emergency', 't1'))).toEqual({
+      fields: new Set(['notes']),
+      syncState: 'failed',
+    })
+    expect([...(await outbox.pendingFieldsByRow(db)).entries()]).toEqual([
+      ['t1', new Set(['name'])],
+    ])
   })
 })
