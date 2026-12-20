@@ -9,6 +9,8 @@ import {
   signal,
   untracked,
 } from '@angular/core'
+import { BASE_BACKOFF_MS } from '../../domain/sync-backoff'
+import { ApiFailure } from '../api/api-failure'
 import { SessionStore } from '../session/session.store'
 import { applyServerChange, serverChangeTables } from './apply-server-change'
 import { CLOCK } from './clock'
@@ -39,6 +41,9 @@ import { SYNC_NOTIFIER } from './sync-notifier'
 /** Pull period while the app is visible. */
 export const PULL_INTERVAL_MS = 5 * 60 * 1000
 
+/** How many times in a row a pull may find the cursor moved by another before it gives up. */
+const MAX_LOST_RACES = 3
+
 /** Tables scoped by `tripId` (everything but the trips themselves). */
 const TRIP_SCOPED_TABLES: readonly SyncTable[] = SYNC_TABLES.filter((table) => table !== 'trips')
 
@@ -48,9 +53,11 @@ const TRIP_SCOPED_TABLES: readonly SyncTable[] = SYNC_TABLES.filter((table) => t
  * longer belongs to; push sends the outbox FIFO, one mutation at a time.
  * Nothing runs until `start()`: then it syncs once somebody is signed in
  * (at boot or after a sign-in), when the network comes back, when the app
- * returns to the foreground, every 5 minutes while visible, and pulls after
- * every push that got an answer. Signed out it never calls the server; the
- * outbox keeps what is left for the same account's next sign-in.
+ * returns to the foreground and every 5 minutes while visible; it pushes
+ * again when a backoff ends and pulls after every push that got an answer.
+ * Signed out it never calls the server; the outbox keeps what is left for
+ * the same account's next sign-in. A 401 ends the session, as it does for
+ * every other call, so the person is asked to sign in.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncService {
@@ -72,17 +79,24 @@ export class SyncService {
   private pushAgain = false
   private started = false
   private recovering: Promise<void> | null = null
+  private readonly foreground = signal(true)
+  /** Moves every time a push ends, to look at the backoffs again. */
+  private readonly pushesEnded = signal(0)
 
   /** True while a pull or a push is in flight. */
   readonly syncing = computed(() => this.inFlight() > 0)
 
-  /** Idempotent; `SyncStarter` calls it once somebody is signed in. */
+  /**
+   * Idempotent; `SyncStarter` calls it once somebody is signed in, and so
+   * does the first screen that asks for a sync or a push.
+   */
   start(): void {
     if (this.started) {
       return
     }
     this.started = true
-    void this.recover()
+    // A failure is not the end of it: the next push recovers again before it sends.
+    this.recover().catch(() => undefined)
 
     let syncedFor: string | null = null
     let wasOnline = false
@@ -101,7 +115,29 @@ export class SyncService {
       { injector: this.injector }
     )
 
+    this.foreground.set(this.visible())
+    effect(
+      (onCleanup) => {
+        this.pushesEnded()
+        const at = this.outbox.nextRetryAt()
+        if (
+          at === null ||
+          !this.foreground() ||
+          !this.onlineStore.online() ||
+          !this.session.signedIn()
+        ) {
+          return
+        }
+        // Never sooner than the shortest backoff, so a push that cannot run does not loop.
+        const wait = Math.max(BASE_BACKOFF_MS, Date.parse(at) - Date.parse(this.clock()))
+        const wake = setTimeout(() => this.requestPush(), wait)
+        onCleanup(() => clearTimeout(wake))
+      },
+      { injector: this.injector }
+    )
+
     const onVisibility = () => {
+      this.foreground.set(this.visible())
       if (this.visible()) {
         this.trigger(() => this.syncNow())
       }
@@ -109,7 +145,7 @@ export class SyncService {
     this.document.addEventListener('visibilitychange', onVisibility)
     const timer = setInterval(() => {
       if (this.visible()) {
-        this.trigger(() => this.pull())
+        this.trigger(() => this.syncNow())
       }
     }, PULL_INTERVAL_MS)
     this.destroyRef.onDestroy(() => {
@@ -159,6 +195,7 @@ export class SyncService {
       } finally {
         // In the same step as the last look at `pushAgain`: a push asked for from here on starts anew.
         this.pushing = null
+        this.pushesEnded.update((count) => count + 1)
       }
     })
     return this.pushing
@@ -172,11 +209,13 @@ export class SyncService {
 
   /** A screen asks for a sync in the background: silent while offline or when the server fails. */
   requestSync(): void {
+    untracked(() => this.start())
     void this.trigger(() => this.syncNow())
   }
 
   /** A screen queued a mutation: send it now when online, silently. */
   requestPush(): void {
+    untracked(() => this.start())
     void this.trigger(() => this.push())
   }
 
@@ -204,10 +243,14 @@ export class SyncService {
     }
   }
 
-  /** After a sign-in, what waits out a backoff (the old session's refusals) goes at once. */
+  /**
+   * After a sign-in, what waits out a backoff (the old session's refusals)
+   * goes at once, what a push of the old session was still sending included.
+   */
   private async syncForSession(signedIn: boolean): Promise<void> {
     await this.recover()
     if (signedIn) {
+      await this.pushing?.catch(() => undefined)
       await this.outbox.forgetBackoff()
     }
     await this.syncNow()
@@ -215,27 +258,31 @@ export class SyncService {
 
   private async pullPages(): Promise<void> {
     const entities = syncedEntitiesKey()
-    // A newly mapped entity: the stored cursor skipped its rows, so the first page starts from scratch.
-    let fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
-    let hasMore = true
     const owner = await this.meta.get<string>(META_DEVICE_USER)
+    let lostRaces = 0
+    let hasMore = true
     while (hasMore) {
       if (this.signedOut()) {
         throw new Error('Nobody is signed in')
       }
+      // A newly mapped entity: the stored cursor skipped its rows, so the first page starts from scratch.
+      const fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
       const stored = await this.meta.get<string>(META_CURSOR)
-      const cursor = fromScratch ? null : (stored ?? null)
-      fromScratch = false
-      const result = await this.api.pull(cursor)
+      const result = await this.ask(() => this.api.pull(fromScratch ? null : (stored ?? null)))
       const pulledAt = this.clock()
       const db = await this.database
-      const ours = await db.transaction(
+      const outcome = await db.transaction(
         'rw',
         [...SYNC_TABLES.map((table) => db.table(table)), db.aiConversations, db.meta, db.outbox],
         async () => {
-          // A sign-out wiped the device while the server answered: these rows are no longer ours to keep.
+          // Before any row is written: this page may be older than what the device holds by now.
           if ((await db.meta.get(META_DEVICE_USER))?.value !== owner) {
-            return false
+            return 'ended'
+          }
+          const current = (await db.meta.get(META_CURSOR))?.value
+          if (current !== stored) {
+            // Cleared: whoever did it (a lost answer, an expired cursor, a sign-out) reads everything again.
+            return current === undefined ? 'ended' : 'moved'
           }
           const unsettled = await this.outbox.unsettledByRow(db)
           for (const change of result.changes) {
@@ -244,17 +291,23 @@ export class SyncService {
           if (result.tripIds) {
             await dropOtherTrips(db, new Set(result.tripIds))
           }
-          // Someone else moved the cursor, or cleared it to read everything again: theirs stands.
-          const moved = (await db.meta.get(META_CURSOR))?.value !== stored
           await db.meta.bulkPut([
-            ...(moved ? [] : [{ key: META_CURSOR, value: result.cursor }]),
+            { key: META_CURSOR, value: result.cursor },
             { key: META_LAST_PULL_AT, value: pulledAt },
             { key: META_SYNCED_ENTITIES, value: entities },
           ])
-          return true
+          return 'stored'
         }
       )
-      hasMore = ours && result.hasMore === true
+      if (outcome === 'moved') {
+        lostRaces += 1
+        if (lostRaces > MAX_LOST_RACES) {
+          throw new Error('Other pulls kept moving the cursor')
+        }
+        continue
+      }
+      lostRaces = 0
+      hasMore = outcome === 'stored' && result.hasMore === true
     }
   }
 
@@ -283,6 +336,22 @@ export class SyncService {
     })
   }
 
+  /**
+   * One request. A 401 means the session that made it is over: the person is
+   * asked to sign in, unless a newer session has started meanwhile.
+   */
+  private async ask<T>(request: () => Promise<T>): Promise<T> {
+    const asking = untracked(this.session.user)
+    try {
+      return await request()
+    } catch (error) {
+      if (asking !== null && untracked(this.session.user) === asking) {
+        await this.session.handleUnauthorized(error)
+      }
+      throw error
+    }
+  }
+
   /** Sends what may go now, then pulls; false when it ended without an answer. */
   private async drain(): Promise<boolean> {
     await this.recover()
@@ -306,9 +375,13 @@ export class SyncService {
     await this.outbox.markSyncing(mutation.id)
     let result: SyncPushResult
     try {
-      result = await this.api.push([{ ...mutation, state: 'syncing' }])
-    } catch {
+      result = await this.ask(() => this.api.push([{ ...mutation, state: 'syncing' }]))
+    } catch (error) {
       await this.outbox.scheduleRetry(mutation.id)
+      if (error instanceof ApiFailure && error.is('E_BAD_CSRF_TOKEN')) {
+        // What a push of an expired session gets: a pull renews the token, or gets the 401.
+        await this.trigger(() => this.pull())
+      }
       return false
     }
     const rejected = result.rejected.find((entry) => entry.id === mutation.id)
