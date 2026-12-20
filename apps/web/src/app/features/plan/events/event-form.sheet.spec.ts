@@ -81,17 +81,22 @@ describe('EventFormSheet', () => {
         field('submit').click()
         await settle(fixture, 6)
       },
+      /** Submits and waits for the sheet to close, which it does once the change is stored. */
+      save: async () => {
+        field('submit').click()
+        await vi.waitFor(() => expect(closed).toBe(1))
+      },
       queued: async () => (await db.outbox.toArray()).map((row) => outboxMutation(row)?.changes),
     }
   }
 
   it('takes the phone of a lodging and queues it as written', async () => {
-    const { field, fill, submit, queued } = await render(INN)
+    const { field, fill, save, queued } = await render(INN)
     expect(field('phone').type).toBe('tel')
     expect(field('phone').closest('label')?.textContent).toContain('Phone')
 
     await fill('phone', ' +1 555 0100 ext. 12 ')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([{ phone: '+1 555 0100 ext. 12' }])
     expect((await db.events.get('inn'))?.phone).toBe('+1 555 0100 ext. 12')
@@ -99,16 +104,16 @@ describe('EventFormSheet', () => {
   })
 
   it('an emptied phone is sent as null', async () => {
-    const { fill, submit, queued } = await render({ ...INN, phone: '+1 555 0100' })
+    const { fill, save, queued } = await render({ ...INN, phone: '+1 555 0100' })
 
     await fill('phone', '')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([{ phone: null }])
   })
 
   it('refuses half a coordinate pair or one off the globe, like a stop does', async () => {
-    const { error, fill, submit, queued } = await render(INN)
+    const { error, fill, save, submit, queued } = await render(INN)
 
     await fill('lng', '-180.5')
     await submit()
@@ -119,7 +124,7 @@ describe('EventFormSheet', () => {
 
     await fill('lat', '10.25')
     await fill('lng', '120.75')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([{ lat: 10.25, lng: 120.75 }])
   })
@@ -127,10 +132,10 @@ describe('EventFormSheet', () => {
   it('a row saved before phones existed never sends one, so a newer number survives the edit', async () => {
     const { phone, ...older } = INN
     void phone
-    const { fill, submit, queued } = await render(older as EventRecord)
+    const { fill, save, queued } = await render(older as EventRecord)
 
     await fill('title', 'Harbour Inn and Baths')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([{ title: 'Harbour Inn and Baths' }])
   })
