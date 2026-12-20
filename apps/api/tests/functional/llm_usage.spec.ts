@@ -42,14 +42,18 @@ async function spend(userId: string, tokens: number, createdAt = '2026-11-05T10:
   })
 }
 
-/** A provider that takes a while to answer, so calls overlap. */
+/** A provider that holds every answer until `release()`, so calls overlap whatever the load. */
 class SlowProvider extends LlmProvider {
   readonly name = 'slow'
   calls = 0
+  release: () => void = () => undefined
+  readonly #released = new Promise<void>((resolve) => {
+    this.release = resolve
+  })
 
   async complete(_request: LlmRequest): Promise<LlmCompletion> {
     this.calls += 1
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await this.#released
     return {
       content: 'ok',
       toolCalls: [],
@@ -297,12 +301,21 @@ test.group('LLM usage and cap', (group) => {
     const slow = useSlowProvider()
     cleanup(slow.restore)
 
-    const results = await Promise.allSettled(
-      Array.from({ length: 6 }, async () => {
-        const llmClient = await app.container.make(LlmClient)
-        return llmClient.complete({ user, tripId: null }, chat)
+    let refused = 0
+    const requests = Array.from({ length: 6 }, async () => {
+      const llmClient = await app.container.make(LlmClient)
+      return llmClient.complete({ user, tripId: null }, chat).catch((error: unknown) => {
+        refused += 1
+        throw error
       })
-    )
+    })
+    const settling = Promise.allSettled(requests)
+    // A settled call gives back what it did not use: no answer until all six were decided.
+    while (slow.provider.calls + refused < requests.length) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    slow.provider.release()
+    const results = await settling
 
     assert.equal(slow.provider.calls, 2, 'only the reservations that fit reach the provider')
     assert.equal(results.filter((result) => result.status === 'fulfilled').length, 2)
