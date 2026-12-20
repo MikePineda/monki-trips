@@ -62,14 +62,23 @@ export class DataPurgeJob implements ScheduledJob {
       },
       {
         kind: 'trips',
-        count: (_now, { tripIds }) => trips.count(tripIds),
-        purge: (run, { tripIds }) => trips.purge(tripIds, run),
+        count: (_now, { light, heavy }) => trips.count([...light.tripIds, ...heavy.tripIds]),
+        purge: (run, { light }) => trips.purge(light.tripIds, run),
       },
       {
         kind: 'accounts',
-        count: (_now, plan) => accounts.count(plan),
-        purge: (run, plan) => accounts.purge(plan, run),
+        count: async (_now, { light, heavy, blocked }) => ({
+          ...(await accounts.count([...light.groups, ...heavy.groups])),
+          blocked: blocked.length,
+        }),
+        // Blocked accounts are counted and cost nothing: the cap is for the ones that go.
+        purge: async (run, { light, blocked }) => ({
+          ...(await accounts.purge(light.groups, run)),
+          blocked: blocked.length,
+        }),
       },
+      { kind: 'trips', purge: (run, { heavy }) => trips.purge(heavy.tripIds, run) },
+      { kind: 'accounts', purge: (run, { heavy }) => accounts.purge(heavy.groups, run) },
       {
         kind: 'tombstones',
         purge: (run, { whole }) => tombstones.purgeDocuments(run, whole.tripIds),

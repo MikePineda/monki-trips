@@ -6,7 +6,6 @@ import User from '#models/user'
 import { groupDueAccounts, type AccountGroup } from '#domain/account_groups'
 import { isAccountDue } from '#domain/data_retention'
 import { purgeFailure } from '#services/purge/purge_failure'
-import type { PurgePlan } from '#services/purge/purge_plan'
 import type { PurgeRun } from '#services/purge/purge_run'
 import { TripPurge } from '#services/purge/trip_purge'
 import { TripMembership } from '#services/trip_membership'
@@ -17,8 +16,6 @@ export interface AccountPurgeCounts {
   soloTrips: number
   /** Files of those trips. */
   files: number
-  /** Due accounts left alone because they own a trip other people use. */
-  blocked: number
 }
 
 export interface AccountPurgeResult extends AccountPurgeCounts {
@@ -60,30 +57,25 @@ export class AccountPurge {
   ) {}
 
   /** What `purge` would do, without doing it. */
-  async count({ groups, blocked }: PurgePlan): Promise<AccountPurgeCounts> {
+  async count(groups: AccountGroup[]): Promise<AccountPurgeCounts> {
     const solo = await this.trips.count(groups.flatMap((group) => group.soloTrips))
     return {
       accounts: groups.reduce((total, group) => total + group.accounts.length, 0),
       soloTrips: solo.trips,
       files: solo.files,
-      blocked: blocked.length,
     }
   }
 
-  /** Blocked accounts are counted and cost nothing: the cap is for the ones that go. */
-  async purge({ groups, blocked }: PurgePlan, run: PurgeRun): Promise<AccountPurgeResult> {
+  async purge(groups: AccountGroup[], run: PurgeRun): Promise<AccountPurgeResult> {
     const result: AccountPurgeResult = {
       accounts: 0,
       soloTrips: 0,
       files: 0,
-      blocked: blocked.length,
       failed: 0,
       unfinished: 0,
     }
-    let started = 0
     for (const group of groups) {
-      if (run.outOfTime || started >= run.limits.itemsPerRun) break
-      started += group.accounts.length
+      if (!run.starts('accounts', group.accounts.length)) break
       try {
         await this.purgeGroup(group, run, result)
       } catch (error) {
@@ -117,8 +109,10 @@ export class AccountPurge {
 
   /**
    * Claims the accounts together and answers the trips that go with them,
-   * or null (and changes nothing) when one of them is no longer due or owns
-   * a trip somebody else uses by now. Claiming again changes nothing.
+   * or null (and changes nothing) when one of them is no longer due, owns a
+   * trip somebody else uses by now, or got one while the claim was taking
+   * its locks: somebody may be joining that one. The next run looks again.
+   * Claiming again changes nothing.
    */
   private async claim(
     trx: TransactionClientContract,
@@ -160,6 +154,8 @@ export class AccountPurge {
     if (blocked.length > 0) return null
 
     const soloTrips = groups.flatMap((group) => group.soloTrips)
+    const locked = new Set(tripIds)
+    if (soloTrips.some((id) => !locked.has(id))) return null
     await this.trips.claim(trx, soloTrips, now)
     await trx
       .from('trip_members')

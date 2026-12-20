@@ -26,6 +26,7 @@ export const PURGE_LIMITS: PurgeLimits = {
 /** One run of a purge job: the `now` every rule is evaluated at, and how far it may go. */
 export class PurgeRun {
   readonly #startedAt: number
+  readonly #items = new Map<string, number>()
 
   constructor(
     readonly now: Date,
@@ -37,5 +38,13 @@ export class PurgeRun {
 
   get outOfTime(): boolean {
     return this.clock.now().getTime() - this.#startedAt >= this.limits.budgetMs
+  }
+
+  /** Whether `size` more items of a kind may start, over every pass of the run; counts them when so. */
+  starts(kind: 'trips' | 'accounts', size = 1): boolean {
+    const started = this.#items.get(kind) ?? 0
+    if (this.outOfTime || started >= this.limits.itemsPerRun) return false
+    this.#items.set(kind, started + size)
+    return true
   }
 }

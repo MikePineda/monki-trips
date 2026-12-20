@@ -30,7 +30,9 @@ export interface TripPurgeResult {
  *    commits nothing brings the trip back, so no file is ever missing from
  *    a trip somebody can open.
  * 2. **Files**, with no transaction and no lock: a slow storage holds back
- *    neither a request nor the watermark of every device's pull.
+ *    neither a request nor the watermark of every device's pull. Each
+ *    document's row goes right after its file, so a trip with more files
+ *    than one run deletes goes on where the last run stopped.
  * 3. **Rows**, a short transaction: delete the trip, everything cascades.
  *
  * Whatever stops it after the claim (the storage, the clock, the process),
@@ -62,8 +64,8 @@ export class TripPurge {
 
   async purge(tripIds: string[], run: PurgeRun): Promise<TripPurgeResult> {
     const result: TripPurgeResult = { trips: 0, files: 0, failed: 0, unfinished: 0 }
-    for (const id of tripIds.slice(0, run.limits.itemsPerRun)) {
-      if (run.outOfTime) break
+    for (const id of tripIds) {
+      if (!run.starts('trips')) break
       try {
         if (!(await db.transaction((trx) => this.claimDue(trx, id, run.now)))) continue
         const { outcome, files } = await this.finish(id, run)
@@ -96,17 +98,18 @@ export class TripPurge {
       .update({ deleted_at: now })
   }
 
-  /** Deletes the files and then the row of a claimed trip. */
+  /** Deletes the files, each with its document, and then the row of a claimed trip. */
   async finish(tripId: string, run: PurgeRun): Promise<TripPurgeStep> {
-    const gone = new Set<string>()
+    let files = 0
     for (;;) {
-      for (const key of await this.keysLeft(db.connection(), tripId, gone)) {
-        if (run.outOfTime) return { outcome: 'unfinished', files: gone.size }
-        if (!(await this.files.remove(key))) return { outcome: 'failed', files: gone.size }
-        gone.add(key)
+      for (const document of await this.documentsWithFile(db.connection(), tripId)) {
+        if (run.outOfTime) return { outcome: 'unfinished', files }
+        if (!(await this.files.remove(document.storage_key))) return { outcome: 'failed', files }
+        await db.from('documents').where('id', document.id).delete()
+        files += 1
       }
-      if (await db.transaction((trx) => this.deleteRow(trx, tripId, gone))) {
-        return { outcome: 'purged', files: gone.size }
+      if (await db.transaction((trx) => this.deleteRow(trx, tripId))) {
+        return { outcome: 'purged', files }
       }
     }
   }
@@ -120,30 +123,24 @@ export class TripPurge {
   }
 
   /** False when a document whose file is still there landed after the files were listed. */
-  private async deleteRow(
-    trx: TransactionClientContract,
-    tripId: string,
-    gone: Set<string>
-  ): Promise<boolean> {
+  private async deleteRow(trx: TransactionClientContract, tripId: string): Promise<boolean> {
     // Locked, no document can be added any more.
     await trx.from('trips').where('id', tripId).forUpdate().select('id')
-    const left = await this.keysLeft(trx, tripId, gone)
+    const left = await this.documentsWithFile(trx, tripId)
     if (left.length > 0) return false
     await trx.from('trips').where('id', tripId).whereNotNull('purge_started_at').delete()
     return true
   }
 
-  private async keysLeft(
+  private async documentsWithFile(
     client: QueryClientContract,
-    tripId: string,
-    gone: Set<string>
-  ): Promise<string[]> {
-    const documents = (await client
+    tripId: string
+  ): Promise<{ id: string; storage_key: string }[]> {
+    return (await client
       .from('documents')
       .where('trip_id', tripId)
       .whereNotNull('storage_key')
       .orderBy('id')
-      .select('storage_key')) as { storage_key: string }[]
-    return documents.map((document) => document.storage_key).filter((key) => !gone.has(key))
+      .select('id', 'storage_key')) as { id: string; storage_key: string }[]
   }
 }
