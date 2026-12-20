@@ -1,0 +1,45 @@
+{
+  "title": "Pendientes",
+  "intro": "Estos cambios están guardados en este dispositivo, pero el servidor los rechazó.",
+  "offline": "Sin conexión. Un reintento se envía cuando vuelvas a tener red; para descartar hay que esperar hasta entonces.",
+  "entity": {
+    "trip": "Viaje",
+    "traveller": "Viajero",
+    "stop": "Parada",
+    "event": "Evento",
+    "segment": "Tramo",
+    "seat": "Asiento",
+    "document": "Documento",
+    "task": "Tarea",
+    "budget_category": "Categoría del presupuesto",
+    "expense": "Gasto",
+    "expense_share": "Reparto de gasto",
+    "emergency": "Información de emergencia",
+    "other": "Cambio"
+  },
+  "op": {
+    "upsert": "Cambio",
+    "delete": "Eliminación"
+  },
+  "category": {
+    "accommodation": "Alojamiento",
+    "transport": "Transporte",
+    "food": "Comida",
+    "activities": "Actividades",
+    "shopping": "Compras",
+    "other": "Otros"
+  },
+  "noMessage": "El servidor no dio un motivo.",
+  "open": "Abrir",
+  "openLabel": "Abrir: {{name}}",
+  "retry": "Reintentar",
+  "retryLabel": "Reintentar: {{name}}",
+  "discard": "Descartar",
+  "discardLabel": "Descartar: {{name}}",
+  "confirm": {
+    "title": "¿Descartar este cambio?",
+    "body": "«{{name}}» vuelve a la versión del servidor. Si el servidor nunca lo tuvo, sale de este dispositivo.",
+    "action": "Descartar"
+  },
+  "discardFailed": "El servidor no respondió, así que no se descartó nada. Inténtalo de nuevo."
+}

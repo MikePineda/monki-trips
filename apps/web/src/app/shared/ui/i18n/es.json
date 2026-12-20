@@ -28,6 +28,8 @@
   "connection": {
     "failedOne": "1 cambio necesita atención",
     "failedOther": "{{count}} cambios necesitan atención",
+    "resolveOne": "1 cambio necesita atención. Revisar",
+    "resolveOther": "{{count}} cambios necesitan atención. Revisar",
     "offline": "Sin conexión · todo guardado",
     "syncing": "Sincronizando {{count}}…",
     "pendingOne": "1 pendiente",
