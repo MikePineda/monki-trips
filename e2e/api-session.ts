@@ -33,6 +33,7 @@ export interface TripContentSnapshotLike {
     title: string
     startsOn: string | null
     startsLocal: string | null
+    notes: string | null
   }[]
   budgetCategories: { id: string; key: string | null; budgetMinor: number | null }[]
   travellers: { id: string; userId: string | null; displayName: string }[]
