@@ -390,6 +390,7 @@ Every component lives in `apps/web/src/app/shared/ui/` with the `mk-` prefix, st
 - **Lodging rows**: check-out and check-in as event rows with "Night N of M" in the meta; middle days show an all-day row with the `bed-double` icon.
 - A row never runs past its column. A figure value (money, a count) keeps its width and the title ellipsizes; a text value ("Where we sleep": the place beside the date) gives way instead: the date and "Night N of M" stay whole on one line each, the place wraps to two lines, right-aligned, then ellipsizes, and the chevron stays.
 - The whole row is one target; nested actions get their own 44 px targets.
+- **A change the server has not taken** is marked on the row of what changed: "Pending" while it waits, circle-x in `status-critical` + "Needs attention" once refused; refused wins, never both. A task row gives the refused mark a line of its own under the title, an event row writes it under the meta, Today and the event detail use a status chip. An event carries the mark of its legs and seats, and its detail adds "Review", which opens the Pending sheet.
 
 ### Ticket card
 
