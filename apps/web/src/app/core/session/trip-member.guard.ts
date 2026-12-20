@@ -1,7 +1,8 @@
 import { inject } from '@angular/core'
 import { Router, type CanActivateFn } from '@angular/router'
 import { TRIPS_API } from '../api/trips-api'
-import { META_DEVICE_USER, MetaStore } from '../offline/meta.store'
+import { META_CURSOR, META_DEVICE_USER, MetaStore } from '../offline/meta.store'
+import { serverChangeTables } from '../offline/apply-server-change'
 import { OFFLINE_DB } from '../offline/offline-db'
 import { OnlineStore } from '../offline/online.store'
 import { OutboxStore } from '../offline/outbox.store'
@@ -48,13 +49,20 @@ export const tripMemberGuard: CanActivateFn = async (route, state) => {
   }
 
   try {
+    const cursor = await meta.get(META_CURSOR)
     const snapshot = await api.snapshot(tripId)
     if (!snapshot) {
       return router.createUrlTree([TRIP_NOT_FOUND_URL])
     }
     // Only a first open needs it: kept out of the initial bundle.
     const { cacheSnapshot } = await import('../offline/cache-snapshot')
-    await cacheSnapshot(db, outbox, snapshot)
+    await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
+      // A pull brought the trip meanwhile: its rows may be newer than the snapshot's.
+      const pulled = (await db.meta.get(META_CURSOR))?.value !== cursor
+      if (!pulled || !(await db.trips.get(tripId))) {
+        await cacheSnapshot(db, outbox, snapshot)
+      }
+    })
     return true
   } catch (error) {
     if (await session.handleUnauthorized(error, state.url)) {
