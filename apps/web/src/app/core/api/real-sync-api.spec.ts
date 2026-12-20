@@ -367,6 +367,38 @@ describe('RealSyncApi', () => {
     )
     expect(result.rejected).toHaveLength(2)
   })
+
+  it('a refused mutation says what is wrong with each field, not only that some are', async () => {
+    const { loader } = clientWith({
+      push: () => ({
+        results: [
+          {
+            mutationId: 'm1',
+            status: 'rejected',
+            error: {
+              code: 'E_VALIDATION_ERROR',
+              message: 'Some fields are not valid',
+              errors: [
+                {
+                  field: 'startsLocal',
+                  rule: 'localDateTime',
+                  message: 'That time does not exist',
+                },
+                { field: 'title', rule: 'maxLength', message: 'The title is too long' },
+              ],
+            },
+          },
+        ],
+      }),
+    })
+
+    const result = await new RealSyncApi(loader).push([entry('m1', UPSERT)])
+
+    expect(result.rejected).toEqual([
+      { id: 'm1', message: 'That time does not exist · The title is too long' },
+    ])
+  })
+
   it('hands back the live shares the server keeps for a pushed expense, refused or not', async () => {
     const share = {
       id: 's1',
