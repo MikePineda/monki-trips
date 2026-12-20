@@ -14,7 +14,7 @@ import { toSeatRecord } from '../offline/seat-record'
 import { toSegmentRecord } from '../offline/segment-record'
 import { toStopRecord } from '../offline/stop-record'
 import { outboxMutation } from '../offline/mutation'
-import type { OutboxRecord, SyncChange } from '../offline/records'
+import type { OutboxRecord, SyncChange, SyncTable } from '../offline/records'
 import {
   SyncCursorExpired,
   type SyncApi,
@@ -34,7 +34,9 @@ const ROW_LOST_CODES = new Set(['E_ROW_DELETED', 'E_CONFLICT'])
  * `SyncApi` over the typed client: `GET /sync/pull` pages become device
  * rows (entities without a device table yet are skipped), outbox entries
  * become `POST /sync/push` mutations and each result maps onto the outbox
- * state machine: applied and duplicate are accepted; partial means the
+ * state machine: applied and duplicate are accepted (a duplicate that
+ * answers another row means the server already had one: the device's own
+ * goes); partial means the
  * server kept newer fields (its row wins); a tombstone or a unique-row
  * conflict drops the device's row; any other rejection is kept for the
  * person to decide.
@@ -98,9 +100,20 @@ function collect(result: SyncPushResult, mutation: SyncMutation, outcome: SyncMu
   }
   switch (outcome.status) {
     case 'applied':
-    case 'duplicate':
       result.accepted.push(mutation.mutationId)
       return
+    case 'duplicate': {
+      const kept = outcome.row
+        ? toDeviceChange({ entity: mutation.entity, row: outcome.row } as WireChange)[0]
+        : undefined
+      if (table && kept && kept.row.id !== mutation.id) {
+        result.conflicts.push({ id: mutation.mutationId, serverRow: rowLost(table, mutation.id) })
+      } else {
+        result.accepted.push(mutation.mutationId)
+        ;(result.duplicates ??= []).push(mutation.mutationId)
+      }
+      return
+    }
     case 'partial': {
       const serverRow = outcome.row
         ? toDeviceChange({ entity: mutation.entity, row: outcome.row } as WireChange)[0]
@@ -115,10 +128,7 @@ function collect(result: SyncPushResult, mutation: SyncMutation, outcome: SyncMu
     case 'rejected': {
       const code = outcome.error?.code ?? ''
       if (ROW_LOST_CODES.has(code) && table) {
-        result.conflicts.push({
-          id: mutation.mutationId,
-          serverRow: { table, row: { id: mutation.id }, deleted: true } as SyncChange,
-        })
+        result.conflicts.push({ id: mutation.mutationId, serverRow: rowLost(table, mutation.id) })
       } else {
         result.rejected.push({
           id: mutation.mutationId,
@@ -128,6 +138,10 @@ function collect(result: SyncPushResult, mutation: SyncMutation, outcome: SyncMu
       return
     }
   }
+}
+
+function rowLost(table: SyncTable, id: string): SyncChange {
+  return { table, row: { id }, deleted: true } as SyncChange
 }
 
 /**

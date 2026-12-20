@@ -198,7 +198,8 @@ export class SyncService {
     let fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
     let hasMore = true
     while (hasMore) {
-      const cursor = fromScratch ? null : ((await this.meta.get<string>(META_CURSOR)) ?? null)
+      const stored = await this.meta.get<string>(META_CURSOR)
+      const cursor = fromScratch ? null : (stored ?? null)
       fromScratch = false
       const result = await this.api.pull(cursor)
       const pulledAt = this.clock()
@@ -214,8 +215,10 @@ export class SyncService {
           if (result.tripIds) {
             await dropOtherTrips(db, new Set(result.tripIds))
           }
+          // Someone else moved the cursor, or cleared it to read everything again: theirs stands.
+          const moved = (await db.meta.get(META_CURSOR))?.value !== stored
           await db.meta.bulkPut([
-            { key: META_CURSOR, value: result.cursor },
+            ...(moved ? [] : [{ key: META_CURSOR, value: result.cursor }]),
             { key: META_LAST_PULL_AT, value: pulledAt },
             { key: META_SYNCED_ENTITIES, value: entities },
           ])
@@ -281,10 +284,14 @@ export class SyncService {
     const conflict = result.conflicts.find((entry) => entry.id === mutation.id)
     const db = await this.database
     if (result.accepted.includes(mutation.id)) {
-      await db.transaction('rw', serverChangeTables(db), async () => {
+      await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
         await this.outbox.supersedeIn(db, mutation.id)
         await this.outbox.acknowledgeIn(db, mutation.id)
         await settleSyncState(db, mutation)
+        if (result.duplicates?.includes(mutation.id)) {
+          // The pulls since the lost answer went past the server's row: read everything again.
+          await db.meta.delete(META_CURSOR)
+        }
       })
     } else if (rejected) {
       await this.outbox.reject(mutation.id, rejected.message)

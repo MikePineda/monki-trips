@@ -16,6 +16,7 @@ export class FakeSyncApi implements SyncApi {
   private pendingChanges: SyncChange[] = []
   private pendingTripIds: string[] | undefined
   private readonly rejections = new Map<string, string>()
+  private readonly repeated = new Set<string>()
   private readonly conflicts = new Map<string, SyncChange>()
   private readonly serverShares = new Map<
     string,
@@ -45,6 +46,11 @@ export class FakeSyncApi implements SyncApi {
   /** The next push of mutation `id` is rejected with `message`. */
   rejectNext(id: string, message: string): void {
     this.rejections.set(id, message)
+  }
+
+  /** The next push of mutation `id` answers that an earlier delivery already applied it. */
+  duplicateNext(id: string): void {
+    this.repeated.add(id)
   }
 
   /** The next push of mutation `id` conflicts; the server answers `serverRow`. */
@@ -96,6 +102,9 @@ export class FakeSyncApi implements SyncApi {
         result.conflicts.push({ id, serverRow })
       } else {
         result.accepted.push(id)
+        if (this.repeated.delete(id)) {
+          ;(result.duplicates ??= []).push(id)
+        }
       }
       const shares = this.serverShares.get(id)
       if (shares) {
