@@ -297,6 +297,18 @@ describe('SyncService', () => {
     expect(api.pushedIds()).toEqual([caught.id])
   })
 
+  it('with an empty outbox the start never locks the tables the first screen reads', async () => {
+    const transaction = vi.spyOn(db, 'transaction')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+
+    sync.start()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const locked = transaction.mock.calls.flatMap((call) => call[1] as unknown)
+    expect(locked).toEqual([db.outbox])
+  })
+
   it('does not start on its own', async () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
 
