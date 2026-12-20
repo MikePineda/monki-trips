@@ -80,5 +80,9 @@ next sync sends it at once. When the app maps a new entity the pull goes on
 from its cursor, the only thing that brings deletions, and then reads every
 row from scratch once (`sync.reread`). An accepted deletion takes the older
 changes of the row and of its legs and seats out of the outbox, refused or
-still waiting. `architecture.spec`
+still waiting. Tabs share one outbox: an entry being sent, by any tab, holds
+the other changes of its row and those that name it, so a deletion never
+overtakes the creation of its row. When the sending tab is killed, any tab takes
+the entry back 60 seconds after it left and sends it again with the same
+mutation id, which the server applies once. `architecture.spec`
 keeps the sync loop, the outbox, Dexie and uuid out of the startup bundle.
