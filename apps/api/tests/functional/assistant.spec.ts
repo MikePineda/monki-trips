@@ -896,7 +896,8 @@ test.group('Trip assistant', (group) => {
 
     const [today] = toolResults(llm.current.calls[1])
     assert.include(today.content, 'Riverside Inn')
-    assert.notInclude(today.content, '555')
+    // The whole number, however it is written: a random id may well contain part of it.
+    assert.notMatch(today.content, /555\D{0,3}0100/)
   })
 
   test('a member who stops the stream keeps what was streamed and the proposals', async ({
