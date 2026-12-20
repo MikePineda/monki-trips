@@ -266,6 +266,19 @@ describe('SessionStore', () => {
     })
   })
 
+  it('a 401 of the old session that arrives after a new sign-in does not end it', async () => {
+    const store = TestBed.inject(SessionStore)
+    vi.spyOn(fakes.session, 'me').mockImplementationOnce(async () => {
+      await store.login({ email: CACHED.email, password: 'correct horse' })
+      return null
+    })
+
+    await store.refresh()
+
+    expect(store.signedIn()).toBe(true)
+    expect(await TestBed.inject(MetaStore).get(META_SESSION)).toBeDefined()
+  })
+
   it('a 401 while offline is not a sign-out: the cached session stays', async () => {
     await TestBed.inject(MetaStore).set(META_SESSION, CACHED)
     goOffline()
@@ -318,6 +331,22 @@ describe('SessionStore', () => {
         error: 'refused',
       })
     }
+
+    it('the copy of the previous account goes in the same step that names the new owner', async () => {
+      const store = await previousAccountExpired()
+      const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+      const owners: unknown[] = []
+      vi.spyOn(db, 'transaction').mockImplementation((async (...args: unknown[]) => {
+        const answer = await transaction(...args)
+        owners.push((await db.meta.get(META_DEVICE_USER))?.value)
+        return answer
+      }) as never)
+      fakes.session.loginAs = { ...CACHED, id: 'u2' }
+
+      await store.login({ email: 'partner@example.com', password: 'correct horse' })
+
+      expect(owners).toEqual(['u2'])
+    })
 
     it('an expired session keeps the device copy, still owned by its account', async () => {
       await previousAccountExpired()

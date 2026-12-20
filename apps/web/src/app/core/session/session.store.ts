@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core'
+import { Injectable, computed, inject, signal, untracked } from '@angular/core'
 import { Router } from '@angular/router'
 import { ApiFailure } from '../api/api-failure'
 import { OFFLINE_DB } from '../offline/offline-db'
@@ -12,6 +12,8 @@ export type SessionState = 'unknown' | 'anonymous' | 'signed-in'
 
 /** Query parameter the sign-in page sends people back with. */
 export const RETURN_URL_PARAM = 'returnUrl'
+
+const LOGIN_URL = /^\/login(?:[?#]|$)/
 
 /**
  * Who is signed in. The answer is cached in Dexie (`meta.session`) so the
@@ -36,6 +38,10 @@ export class SessionStore {
   private readonly current = signal<SessionUser | null>(null)
   private readonly phase = signal<SessionState>('unknown')
   private restoring: Promise<SessionUser | null> | null = null
+  /** Moves with every sign-in and every end of a session: a `/me` asked before says nothing about now. */
+  private generation = 0
+  /** `/me` for a cached session, until a protected page takes its answer. */
+  private confirming: Promise<SessionUser | null> | null = null
 
   readonly user = this.current.asReadonly()
   readonly state = this.phase.asReadonly()
@@ -63,20 +69,24 @@ export class SessionStore {
    * unsynced changes of this one ends the local session (ForeignChangesError).
    */
   async refresh(): Promise<SessionUser | null> {
+    const generation = this.generation
     const user = await this.api.me()
+    if (generation !== this.generation) {
+      return this.current()
+    }
     if (!user) {
       await this.clear()
       return null
     }
     try {
-      await this.setUser(user)
+      await this.adopt(user, () => generation === this.generation)
     } catch (error) {
-      if (error instanceof ForeignChangesError) {
+      if (error instanceof ForeignChangesError && generation === this.generation) {
         await this.clear()
       }
       throw error
     }
-    return user
+    return this.current()
   }
 
   /**
@@ -95,10 +105,8 @@ export class SessionStore {
    * first, or throws ForeignChangesError while the outbox holds its changes.
    */
   async setUser(user: SessionUser): Promise<void> {
-    await this.claimDevice(user)
-    await this.meta.set(META_SESSION, user)
-    this.current.set(user)
-    this.phase.set('signed-in')
+    this.generation += 1
+    await this.adopt(user, () => true)
   }
 
   /**
@@ -121,8 +129,7 @@ export class SessionStore {
    */
   async discardForeignChanges(user: SessionUser): Promise<void> {
     const db = await this.database
-    await this.wipeDeviceCopy(db, { keepOutbox: false })
-    await this.meta.set(META_DEVICE_USER, user.id)
+    await this.wipeDeviceCopy(db, user, { keepOutbox: false })
     await this.setUser(user)
   }
 
@@ -157,8 +164,12 @@ export class SessionStore {
    * copy stays, still owned by the same account: only that account gets it
    * back by signing in again; anyone else starts from a clean device.
    */
-  async expire(returnUrl: string = this.router.url): Promise<void> {
+  async expire(returnUrl: string = this.openUrl()): Promise<void> {
     await this.clear()
+    if (LOGIN_URL.test(returnUrl)) {
+      // Another call found out first.
+      return
+    }
     await this.router.navigate(['/login'], { queryParams: { [RETURN_URL_PARAM]: returnUrl } })
   }
 
@@ -172,6 +183,39 @@ export class SessionStore {
       return true
     }
     return false
+  }
+
+  /**
+   * A page that needs a session opened with the cached one: when the server
+   * answers that it is over, ask to sign in. Otherwise the app would go on
+   * as if signed in, with the outbox stopped and nobody told.
+   */
+  askWhenRefused(): void {
+    const answer = this.confirming
+    this.confirming = null
+    void answer
+      ?.then((user) => (user === null && !this.signedIn() ? this.expire() : undefined))
+      .catch(() => undefined)
+  }
+
+  /** The page being opened, or the one that is open. */
+  private openUrl(): string {
+    const opening = untracked(this.router.currentNavigation)
+    return opening
+      ? this.router.serializeUrl(opening.finalUrl ?? opening.extractedUrl)
+      : this.router.url
+  }
+
+  /** `user` becomes the session, unless it ended (`valid`) while the device was being written. */
+  private async adopt(user: SessionUser, valid: () => boolean): Promise<void> {
+    await this.claimDevice(user)
+    if (valid()) {
+      await this.meta.set(META_SESSION, user)
+    }
+    if (valid()) {
+      this.current.set(user)
+      this.phase.set('signed-in')
+    }
   }
 
   private async endServerSession(retried = false): Promise<void> {
@@ -206,7 +250,8 @@ export class SessionStore {
       this.current.set(cached)
       this.phase.set('signed-in')
       if (this.onlineStore.online()) {
-        void this.refresh().catch(() => undefined)
+        this.confirming = this.refresh()
+        this.confirming.catch(() => undefined)
       }
       return cached
     }
@@ -235,13 +280,22 @@ export class SessionStore {
       if (unsynced > 0) {
         throw new ForeignChangesError(user, unsynced)
       }
-      await this.wipeDeviceCopy(db, { keepOutbox: true })
+      await this.wipeDeviceCopy(db, user, { keepOutbox: true })
+      return
     }
     await this.meta.set(META_DEVICE_USER, user.id)
   }
 
-  /** Every table but the outbox (unless asked) and the device's own meta facts. */
-  private async wipeDeviceCopy(db: MonkiTripsDb, options: { keepOutbox: boolean }): Promise<void> {
+  /**
+   * Every table but the outbox (unless asked) and the device's own meta
+   * facts. The new owner is written in the same step: a pull of the previous
+   * one still on its way never finds a device without an owner.
+   */
+  private async wipeDeviceCopy(
+    db: MonkiTripsDb,
+    owner: SessionUser,
+    options: { keepOutbox: boolean }
+  ): Promise<void> {
     const tables = db.tables.filter((table) => !(options.keepOutbox && table.name === 'outbox'))
     await db.transaction('rw', tables, async () => {
       await Promise.all(
@@ -254,16 +308,19 @@ export class SessionStore {
             : table.clear()
         )
       )
+      await db.meta.put({ key: META_DEVICE_USER, value: owner.id })
     })
   }
 
   private async clear(): Promise<void> {
+    this.generation += 1
     await this.meta.remove(META_SESSION)
     this.current.set(null)
     this.phase.set('anonymous')
   }
 
   private async forgetDevice(): Promise<void> {
+    this.generation += 1
     const db = await this.database
     await db.transaction('rw', db.tables, async () => {
       await Promise.all(db.tables.map((table) => table.clear()))

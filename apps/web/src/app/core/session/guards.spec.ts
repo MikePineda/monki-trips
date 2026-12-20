@@ -92,6 +92,53 @@ describe('route guards', () => {
     })
   })
 
+  describe('a cached session the server has ended', () => {
+    beforeEach(async () => {
+      await TestBed.inject(MetaStore).set(META_SESSION, { ...FAKE_SESSION_USER, id: 'u1' })
+      fakes.session.user = null
+    })
+
+    it('opens the page at once, then asks to sign in and comes back to it', async () => {
+      await visit('/trips')
+
+      await vi.waitFor(() => expect(TestBed.inject(Router).url).toBe('/login?returnUrl=%2Ftrips'))
+    })
+
+    it('leaves a public page alone', async () => {
+      await visit('/t/trip-9/add')
+      await TestBed.inject(SessionStore).restore()
+      await vi.waitFor(() => expect(TestBed.inject(SessionStore).state()).toBe('anonymous'))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+
+      expect(TestBed.inject(Router).url).toBe('/t/trip-9/add')
+    })
+
+    it('two calls that find out at once do not send the sign-in page to itself', async () => {
+      await visit('/trips')
+      const session = TestBed.inject(SessionStore)
+      await vi.waitFor(() => expect(TestBed.inject(Router).url).toBe('/login?returnUrl=%2Ftrips'))
+
+      await session.expire()
+
+      expect(TestBed.inject(Router).url).toBe('/login?returnUrl=%2Ftrips')
+    })
+
+    it('found out while a page is opening, the sign-in comes back to that page', async () => {
+      const session = TestBed.inject(SessionStore)
+      const router = TestBed.inject(Router)
+      let expired: Promise<void> | undefined
+      vi.spyOn(session, 'restore').mockImplementationOnce(async () => {
+        expired = session.expire()
+        return FAKE_SESSION_USER
+      })
+
+      await visit('/trips?from=link').catch(() => undefined)
+      await expired
+
+      expect(router.url).toBe('/login?returnUrl=%2Ftrips%3Ffrom%3Dlink')
+    })
+  })
+
   describe('tripMemberGuard', () => {
     it('opens a trip the device already holds without asking the server', async () => {
       await db.trips.put({
