@@ -18,20 +18,21 @@ Local and test stacks: `compose.dev.yaml` (`db`, optional `minio` under the
 The full list with comments is `apps/api/.env.example`. Operationally
 relevant ones:
 
-| Variable                                                                     | Notes                                                                      |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `APP_KEY`                                                                    | Secret. Rotating it signs everyone out.                                    |
-| `APP_URL`                                                                    | Public URL of the deployment.                                              |
-| `REGISTRATION_OPEN`                                                          | `true` only while creating the first accounts.                             |
-| `MIGRATE_ON_START`                                                           | `true` with one replica; migrate out of band with several.                 |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_DATABASE`, `DB_POOL_MAX` | `DB_PASSWORD` is a secret.                                                 |
-| `DRIVE_DISK`, `S3_*`                                                         | `fs` until storage is configured; `s3` requires every `S3_*` value.        |
-| `MAIL_DRIVER`, `MAIL_FROM`, `RESEND_API_KEY`                                 | `log` never sends; `resend` requires the key and the sender.               |
-| `LLM_PROVIDER`, `LLM_*`                                                      | See "LLM" below. `anthropic` requires `LLM_API_KEY` and `LLM_MODEL`.       |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`                     | Web push. All three or none; the private key is a secret.                  |
-| `SCHEDULER`                                                                  | `on` (default) runs the in-process jobs; `off` on a replica that must not. |
-| `APP_VERSION`, `GIT_SHA`                                                     | Leave empty: the image carries them.                                       |
-| `SEED_USERS`, `SEED_*`                                                       | Reserved for the first-deploy bootstrap (WP 0.5).                          |
+| Variable                                                                     | Notes                                                                                       |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `APP_KEY`                                                                    | Secret. Rotating it signs everyone out.                                                     |
+| `APP_URL`                                                                    | Public URL of the deployment.                                                               |
+| `REGISTRATION_OPEN`                                                          | `true` only while creating the first accounts.                                              |
+| `MIGRATE_ON_START`                                                           | `true` with one replica; migrate out of band with several.                                  |
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_DATABASE`, `DB_POOL_MAX` | `DB_PASSWORD` is a secret.                                                                  |
+| `DRIVE_DISK`, `S3_*`                                                         | `fs` until storage is configured; `s3` requires every `S3_*` value.                         |
+| `MAIL_DRIVER`, `MAIL_FROM`, `RESEND_API_KEY`                                 | `log` never sends; `resend` requires the key and the sender.                                |
+| `LLM_PROVIDER`, `LLM_*`                                                      | See "LLM" below. `anthropic` requires `LLM_API_KEY` and `LLM_MODEL`.                        |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`                     | Web push. All three or none; the private key is a secret.                                   |
+| `SCHEDULER`                                                                  | `on` (default) runs the in-process jobs; `off` on a replica that must not.                  |
+| `DATA_PURGE`                                                                 | `report` (default) only logs what is due; `on` deletes it for good. See "Data purge" below. |
+| `APP_VERSION`, `GIT_SHA`                                                     | Leave empty: the image carries them.                                                        |
+| `SEED_USERS`, `SEED_*`                                                       | Reserved for the first-deploy bootstrap (WP 0.5).                                           |
 
 ## Procedures
 
@@ -53,6 +54,39 @@ relevant ones:
 - **Scheduler:** the `app` logs show `scheduler started` with the job list
   on boot and `scheduled job failed` with the job name when one throws;
   `scheduler_runs` keeps one row per job and slot (`done` / `failed`).
+- **Data purge:** two daily jobs delete for good what is past its retention:
+  `data:purge` (trips deleted 30 days ago, accounts past their grace period,
+  old sync bookkeeping, used tokens) and `push:prune` (push subscriptions
+  that keep failing). What counts as due: `docs/CONTRACTS.md`, "Data purge".
+  - **Off by default.** With `DATA_PURGE=report`, or without the variable,
+    nothing is deleted. Each job runs at the first tick of the UTC day (or
+    after the first boot of that day) and logs one line with `mode` and
+    `counts`: `data due to be purged (nothing was deleted)`.
+  - **Read the report.** Find it in the `app` logs with
+    `"job":"data:purge"`. `trips.trips`: deleted trips past their window.
+    `accounts`: `accounts` that would go, `soloTrips` that would go with
+    them, `blocked` ones kept because they own a trip other people use (they
+    stay until the trip has another owner or no other members).
+    `tombstones`: deleted rows per table, `held` ones that stay because
+    another row points at them, and `documentFiles` to delete from storage.
+    `sync_mutations` and `user_tokens`: `rows`. Compare the trips and
+    accounts with what you expect before going on:
+    `select count(*) from trips where deleted_at is not null and purge_after <= now();`
+    and `select count(*) from users where deletion_scheduled_at <= now();`.
+  - **Switch it on.** Take a database dump and test restoring it. A dump does
+    not hold the documents: back up the bucket too, or accept that purged
+    files are gone. Then set `DATA_PURGE=on` and redeploy. Today's run has
+    usually already happened in report mode, so the first deletion is at the
+    start of the next UTC day. The line then says `data purged` with what
+    was deleted; a large backlog takes several days (the limits are in
+    `docs/CONTRACTS.md`).
+  - **When something fails.** `failed` above zero in the counts means some
+    trips, accounts or documents were kept, most often because storage did
+    not answer (`a document file could not be deleted`); the next run tries
+    again. `a purge step failed` stops only that kind of data and marks the
+    run `failed` in `scheduler_runs`.
+  - **Stop it.** Set `DATA_PURGE=report` and redeploy. What was already
+    deleted only comes back from the backup.
 - **Load a trip from a file:** dry run first, then import, from your machine
   as your own account, never from a cloud session. With the app running
   locally against your database: `node ace trip:import <file> --user <your e-mail> --dry-run`
