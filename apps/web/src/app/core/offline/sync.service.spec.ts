@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { Component } from '@angular/core'
 import { TestBed } from '@angular/core/testing'
-import { provideRouter } from '@angular/router'
+import { Router, provideRouter } from '@angular/router'
 import { FAKE_SESSION_USER, FakeSessionApi } from '../../../testing/fake-session-api'
 import {
   RecordingSyncNotifier,
@@ -905,9 +905,61 @@ describe('SyncService', () => {
         return pull(cursor)
       })
 
+      api.queuePullChanges({ table: 'tasks', row: { ...TASK, title: 'Too old' } })
+
       await sync.pull()
 
       expect(await meta.get(META_CURSOR)).toBeUndefined()
+      expect(await db.tasks.count()).toBe(0)
+    })
+
+    /** The first pull asked answers last: `meanwhile` runs while its answer travels. */
+    function slowPull(meanwhile: () => Promise<unknown>) {
+      const pull = api.pull.bind(api)
+      vi.spyOn(api, 'pull').mockImplementationOnce(async (cursor) => {
+        const answer = await pull(cursor)
+        await meanwhile()
+        return answer
+      })
+    }
+
+    it('a slow pull never writes its older rows over those of a faster one', async () => {
+      await sync.pull()
+      const newer = { ...TASK, title: 'Second version' }
+      api.queuePullChanges(
+        { table: 'tasks', row: { ...TASK, title: 'First version' } },
+        { table: 'tasks', row: { ...TASK, id: 'gone' } }
+      )
+      slowPull(async () => {
+        api.queuePullChanges({ table: 'tasks', row: newer }, {
+          table: 'tasks',
+          row: { id: 'gone' },
+          deleted: true,
+        } as never)
+        await sync.pull()
+      })
+
+      await sync.pull()
+
+      expect(await db.tasks.toArray()).toEqual([newer])
+      // It asked again from where the faster one left the cursor.
+      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: 'fake-3' })
+      expect(await meta.get(META_CURSOR)).toBe('fake-4')
+    })
+
+    it('a pull that keeps losing the race gives up instead of spinning', async () => {
+      let moves = 0
+      const pull = api.pull.bind(api)
+      vi.spyOn(api, 'pull').mockImplementation(async (cursor) => {
+        const answer = await pull(cursor)
+        await meta.set(META_CURSOR, `theirs-${(moves += 1)}`)
+        return answer
+      })
+
+      await expect(sync.pull()).rejects.toThrow('Other pulls kept moving the cursor')
+
+      expect(api.calls.length).toBeLessThanOrEqual(5)
+      expect(await meta.get(META_CURSOR)).toBe(`theirs-${moves}`)
     })
 
     it('a refused split stays on the device with its expense until the person decides', async () => {
@@ -980,7 +1032,7 @@ describe('SyncService', () => {
 })
 
 @Component({ template: '' })
-class LoginPage {}
+class Page {}
 
 describe('SyncService and the session', () => {
   const TOGGLE = { tripId: 't1', kind: 'task.toggle', payload: {} }
@@ -988,6 +1040,7 @@ describe('SyncService and the session', () => {
 
   let db: MonkiTripsDb
   let api: FakeSyncApi
+  let clock: TestClock
   let server: FakeSessionApi
   let sync: SyncService
   let outbox: OutboxStore
@@ -997,13 +1050,17 @@ describe('SyncService and the session', () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     db = freshOfflineDb()
     api = new FakeSyncApi()
+    clock = new TestClock()
     server = new FakeSessionApi()
     server.loginAs = FAKE_SESSION_USER
     TestBed.configureTestingModule({
       providers: [
-        ...provideOfflineTesting({ db, api }),
+        ...provideOfflineTesting({ db, api, clock }),
         { provide: SESSION_API, useValue: server },
-        provideRouter([{ path: 'login', component: LoginPage }]),
+        provideRouter([
+          { path: 'login', component: Page },
+          { path: 'trips', component: Page },
+        ]),
       ],
     })
     sync = TestBed.inject(SyncService)
@@ -1141,22 +1198,264 @@ describe('SyncService and the session', () => {
     expect(api.pushedIds()).toEqual([first.id, second.id])
   })
 
-  it('a change the expired session could not send goes at the next sign-in, without a backoff', async () => {
+  describe('a request the server answers 401', () => {
+    const NEW_SESSION = { ...FAKE_SESSION_USER }
+
+    async function signedInAndIdle() {
+      await TestBed.inject(Router).navigateByUrl('/trips')
+      await signIn()
+      sync.start()
+      await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+      await idle()
+    }
+
+    const url = () => TestBed.inject(Router).url
+
+    it('on a push: asks to sign in, keeps the change, and sends it after the sign-in', async () => {
+      await signedInAndIdle()
+      const queued = await outbox.enqueue(TOGGLE)
+      api.failNextPushWith(UNAUTHORIZED)
+
+      sync.requestPush()
+
+      await vi.waitFor(() => expect(url()).toBe('/login?returnUrl=%2Ftrips'))
+      await idle()
+      expect(session.state()).toBe('anonymous')
+      expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending' })
+
+      server.loginAs = NEW_SESSION
+      await signIn()
+
+      await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
+      expect(api.pushedIds()).toEqual([queued.id, queued.id])
+    })
+
+    it('on a pull: asks to sign in too', async () => {
+      await signedInAndIdle()
+      const queued = await outbox.enqueue(TOGGLE)
+      api.failNextPullWith(UNAUTHORIZED)
+
+      sync.requestSync()
+
+      await vi.waitFor(() => expect(url()).toBe('/login?returnUrl=%2Ftrips'))
+      expect(api.pushedIds()).toEqual([])
+      expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending', attempts: 0 })
+    })
+
+    it('on a push refused for its stale CSRF token, as an expired session is: the pull that renews it asks', async () => {
+      await signedInAndIdle()
+      await outbox.enqueue(TOGGLE)
+      api.failNextPushWith(
+        new ApiFailure({ kind: 'http', status: 403, code: 'E_BAD_CSRF_TOKEN', message: 'Stale' })
+      )
+      api.failNextPullWith(UNAUTHORIZED)
+
+      sync.requestPush()
+
+      await vi.waitFor(() => expect(url()).toBe('/login?returnUrl=%2Ftrips'))
+      expect(await db.outbox.count()).toBe(1)
+    })
+
+    it('an answer that arrives after a new sign-in does not end the new session', async () => {
+      await signedInAndIdle()
+      vi.spyOn(api, 'pull').mockImplementationOnce(async () => {
+        await session.expire('/trips')
+        server.loginAs = NEW_SESSION
+        await signIn()
+        throw UNAUTHORIZED
+      })
+
+      await expect(sync.pull()).rejects.toBe(UNAUTHORIZED)
+
+      expect(session.signedIn()).toBe(true)
+    })
+
+    for (const [name, error] of [
+      ['a 5xx', new ApiFailure({ kind: 'http', status: 503, message: 'Down' })],
+      ['no answer', new ApiFailure({ kind: 'network', message: 'Failed to fetch' })],
+    ] as const) {
+      it(`${name} never ends the session`, async () => {
+        await signedInAndIdle()
+        await outbox.enqueue(TOGGLE)
+        api.failNextPushWith(error)
+        await sync.push()
+        api.failNextPullWith(error)
+        await expect(sync.pull()).rejects.toBe(error)
+
+        expect(session.signedIn()).toBe(true)
+        expect(url()).toBe('/trips')
+      })
+    }
+
+    it('a 401 read while offline never ends the session', async () => {
+      await signedInAndIdle()
+      goOffline()
+      api.failNextPullWith(UNAUTHORIZED)
+
+      await expect(sync.pull()).rejects.toBe(UNAUTHORIZED)
+
+      expect(session.signedIn()).toBe(true)
+      expect(url()).toBe('/trips')
+    })
+  })
+
+  it('a sign-in while an old push is still on its way sends that change as well', async () => {
     await signIn()
     sync.start()
     await vi.waitFor(() => expect(api.calls).toHaveLength(1))
     await idle()
     const queued = await outbox.enqueue(TOGGLE)
-    api.failNextPushWith(UNAUTHORIZED)
-    await sync.push()
-    expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending' })
+    let fail: (error: Error) => void = () => undefined
+    vi.spyOn(api, 'push').mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    )
+    const old = sync.push()
+    await vi.waitFor(() => expect(api.push).toHaveBeenCalled())
     await session.expire('/trips')
     TestBed.tick()
-
     await signIn()
+    TestBed.tick()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    fail(new TypeError('Failed to fetch'))
+    await old
+
+    await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0), { timeout: 500 })
+    expect(api.pushedIds()).toEqual([queued.id])
+  })
+
+  it('a pull of the previous sign-in, answered after the next one, neither writes nor moves the cursor', async () => {
+    const meta = TestBed.inject(MetaStore)
+    await signIn()
+    await sync.pull()
+    expect(await meta.get(META_CURSOR)).toBe('fake-1')
+    api.queuePullChanges({ table: 'tasks', row: TASK })
+    const pull = api.pull.bind(api)
+    vi.spyOn(api, 'pull').mockImplementationOnce(async (cursor) => {
+      const answer = await pull(cursor)
+      await session.signOut()
+      await signIn()
+      return answer
+    })
+
+    await sync.pull()
+
+    expect(await meta.get(META_CURSOR)).toBeUndefined()
+    expect(await db.tasks.count()).toBe(0)
+  })
+
+  it('a screen that asks for a push or a sync starts the loop when nothing else did', async () => {
+    await signIn()
+    sync.requestPush()
+    await vi.waitFor(() => expect(api.calls.length).toBeGreaterThan(0))
+    await idle()
+    const before = api.calls.length
+
+    goOffline()
+    TestBed.tick()
+    goOnline()
+
+    await vi.waitFor(() => expect(api.calls.length).toBeGreaterThan(before))
+  })
+
+  it('signed out, a screen that asks starts nothing that reaches the server', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    server.user = null
+    await session.restore()
+    await outbox.enqueue(TOGGLE)
+
+    sync.requestSync()
+    sync.requestPush()
+    await pullEveryTrigger()
+
+    expect(api.calls).toEqual([])
+  })
+
+  it('the five-minute timer also sends what waits', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    await signIn()
+    sync.start()
+    await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+    await idle()
+    const queued = await outbox.enqueue(TOGGLE)
+
+    vi.advanceTimersByTime(5 * 60 * 1000)
 
     await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
-    expect(api.pushedIds()).toEqual([queued.id, queued.id])
+    expect(api.pushedIds()).toEqual([queued.id])
+  })
+
+  describe('when a backoff ends', () => {
+    beforeEach(async () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      await signIn()
+      sync.start()
+      await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+      await idle()
+    })
+
+    /** One network blip: the change goes back to the outbox for a second. */
+    async function blip() {
+      const queued = await outbox.enqueue(TOGGLE)
+      api.failNextPushWith(new TypeError('Failed to fetch'))
+      sync.requestPush()
+      await vi.waitFor(async () =>
+        expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending', attempts: 1 })
+      )
+      return queued
+    }
+
+    it('the change goes again on its own, with the edit made meanwhile', async () => {
+      const first = await blip()
+      const second = await outbox.enqueue(TOGGLE)
+      sync.requestPush()
+      await idle()
+      expect(api.pushedIds()).toEqual([first.id])
+
+      clock.advance(1000)
+
+      await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0), { timeout: 3000 })
+      expect(api.pushedIds()).toEqual([first.id, first.id, second.id])
+    })
+
+    it('a server that stays down is asked once per backoff, never in a loop', async () => {
+      const push = vi.spyOn(api, 'push').mockRejectedValue(new TypeError('Failed to fetch'))
+      await outbox.enqueue(TOGGLE)
+      sync.requestPush()
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1))
+      clock.advance(1000)
+      await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(2), { timeout: 3000 })
+
+      // The second backoff is two seconds and the clock does not move: nothing more is due.
+      await new Promise((resolve) => setTimeout(resolve, 2500))
+
+      expect(push).toHaveBeenCalledTimes(2)
+    })
+
+    it('nothing wakes after a sign-out', async () => {
+      await blip()
+      const before = api.calls.length
+      await session.expire('/trips')
+      clock.advance(60_000)
+
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+
+      expect(api.calls).toHaveLength(before)
+      expect(await db.outbox.count()).toBe(1)
+    })
+
+    it('a hidden app waits until it is seen again', async () => {
+      await blip()
+      const before = api.calls.length
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      clock.advance(60_000)
+
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+
+      expect(api.calls).toHaveLength(before)
+    })
   })
 
   it('offline with a cached session a change waits, and leaves when the network returns', async () => {

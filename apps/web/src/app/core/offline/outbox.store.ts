@@ -58,6 +58,24 @@ export class OutboxStore {
     injector: this.injector,
   })
 
+  /**
+   * When the first backoff that holds a trip's oldest pending entry ends;
+   * null when none does (nothing waits, or it may go already).
+   */
+  readonly nextRetryAt = liveSignal(
+    async (db) => {
+      const heads = new Map<string, string | null>()
+      for (const entry of fifo(await db.outbox.where('state').equals('pending').toArray())) {
+        if (!heads.has(entry.tripId)) {
+          heads.set(entry.tripId, entry.nextAttemptAt)
+        }
+      }
+      return [...heads.values()].filter((at) => at !== null).sort()[0] ?? null
+    },
+    null as string | null,
+    { injector: this.injector }
+  )
+
   /** Failed entries, oldest first, for the "Pending" sheet. */
   readonly failed = liveSignal(
     async (db) => fifo(await db.outbox.where('state').equals('failed').toArray()),
