@@ -4,6 +4,7 @@ import type { TripContentSnapshot } from '@monkitrips/shared'
 import { apiFakes, provideApiTesting, type ApiFakes } from '../../../testing/api-testing'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import { blankEvent, blankSegment } from '../../../testing/fake-trip-content'
+import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
 import { fakeTrip } from '../../../testing/fake-trips-api'
 import { expenseRecord, expenseRow } from '../../../testing/money-fixtures'
 import {
@@ -13,6 +14,7 @@ import {
   provideOfflineTesting,
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
+import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
 import { deriveEventInstants } from './derive-local-row'
 import { toEventRecord } from './event-record'
@@ -68,7 +70,7 @@ describe('FailedChangesService', () => {
   let sync: SyncService
   let failed: FailedChangesService
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     db = freshOfflineDb()
     clock = new TestClock()
@@ -80,6 +82,7 @@ describe('FailedChangesService', () => {
     outbox = TestBed.inject(OutboxStore)
     sync = TestBed.inject(SyncService)
     failed = TestBed.inject(FailedChangesService)
+    await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
   })
 
   afterEach(async () => {

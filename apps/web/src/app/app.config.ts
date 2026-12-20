@@ -11,7 +11,8 @@ import { provideServiceWorker } from '@angular/service-worker'
 import { TranslocoService } from '@jsverse/transloco'
 import { routes } from './app.routes'
 import { provideI18n } from './core/i18n/i18n.providers'
-import { SYNC_NOTIFIER, SyncService, type SyncNotifier } from './core/offline/sync.service'
+import { SYNC_NOTIFIER, type SyncNotifier } from './core/offline/sync-notifier'
+import { SyncStarter } from './core/offline/sync-starter'
 import { OfflineBootRecorder } from './core/pwa/offline-boot'
 import { UpdateService } from './core/pwa/update.service'
 import { ThemeColorMeta } from './core/theme/theme-color'
@@ -42,7 +43,7 @@ export const appConfig: ApplicationConfig = {
     provideAppInitializer(() => {
       inject(ThemeColorMeta)
       inject(UpdateService).start()
-      inject(SyncService).start()
+      inject(SyncStarter).start()
       // A start with no network came from the cache: that is the airplane-mode rehearsal.
       void inject(OfflineBootRecorder).record()
     }),

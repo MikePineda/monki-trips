@@ -2,7 +2,6 @@ import {
   DOCUMENT,
   DestroyRef,
   Injectable,
-  InjectionToken,
   Injector,
   computed,
   effect,
@@ -10,11 +9,18 @@ import {
   signal,
   untracked,
 } from '@angular/core'
+import { SessionStore } from '../session/session.store'
 import { applyServerChange, serverChangeTables } from './apply-server-change'
 import { CLOCK } from './clock'
 import type { MonkiTripsDb } from './db'
 import { syncedEntitiesKey } from './entity-tables'
-import { META_CURSOR, META_LAST_PULL_AT, META_SYNCED_ENTITIES, MetaStore } from './meta.store'
+import {
+  META_CURSOR,
+  META_DEVICE_USER,
+  META_LAST_PULL_AT,
+  META_SYNCED_ENTITIES,
+  MetaStore,
+} from './meta.store'
 import { OnlineStore } from './online.store'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore, rowKey } from './outbox.store'
@@ -28,19 +34,7 @@ import {
 } from './records'
 import { settleSyncState } from './settle-sync-state'
 import { SYNC_API, SyncCursorExpired, type SyncPushResult } from './sync-api'
-
-/** What the sync loop tells the UI; the app wires it to the toast service. */
-export interface SyncNotifier {
-  /** A local change lost against the server's newer row (server wins). */
-  conflictResolved(): void
-}
-
-export const SYNC_NOTIFIER = new InjectionToken<SyncNotifier>('SYNC_NOTIFIER', {
-  providedIn: 'root',
-  factory: () => ({
-    conflictResolved: () => undefined,
-  }),
-})
+import { SYNC_NOTIFIER } from './sync-notifier'
 
 /** Pull period while the app is visible. */
 export const PULL_INTERVAL_MS = 5 * 60 * 1000
@@ -52,9 +46,11 @@ const TRIP_SCOPED_TABLES: readonly SyncTable[] = SYNC_TABLES.filter((table) => t
  * Keeps Dexie and the server in step. Pull refills the local tables from
  * the stored cursor, page after page, and drops the trips the account no
  * longer belongs to; push sends the outbox FIFO, one mutation at a time.
- * Nothing runs until `start()`: then it syncs on boot, when the network
- * comes back, when the app returns to the foreground, every 5 minutes while
- * visible, and pulls after every push that got an answer.
+ * Nothing runs until `start()`: then it syncs once somebody is signed in
+ * (at boot or after a sign-in), when the network comes back, when the app
+ * returns to the foreground, every 5 minutes while visible, and pulls after
+ * every push that got an answer. Signed out it never calls the server; the
+ * outbox keeps what is left for the same account's next sign-in.
  */
 @Injectable({ providedIn: 'root' })
 export class SyncService {
@@ -64,6 +60,7 @@ export class SyncService {
   private readonly meta = inject(MetaStore)
   private readonly outbox = inject(OutboxStore)
   private readonly onlineStore = inject(OnlineStore)
+  private readonly session = inject(SessionStore)
   private readonly notifier = inject(SYNC_NOTIFIER)
   private readonly document = inject(DOCUMENT)
   private readonly injector = inject(Injector)
@@ -74,26 +71,32 @@ export class SyncService {
   /** Someone asked for a push while one was running: go round once more. */
   private pushAgain = false
   private started = false
+  private recovering: Promise<void> | null = null
 
   /** True while a pull or a push is in flight. */
   readonly syncing = computed(() => this.inFlight() > 0)
 
-  /** Idempotent; the app shell calls it once on boot. */
+  /** Idempotent; `SyncStarter` calls it once somebody is signed in. */
   start(): void {
     if (this.started) {
       return
     }
     this.started = true
-    void this.boot()
+    void this.recover()
 
-    let wasOnline = untracked(this.onlineStore.online)
+    let syncedFor: string | null = null
+    let wasOnline = false
     effect(
       () => {
+        const account = this.session.signedIn() ? (this.session.user()?.id ?? null) : null
         const online = this.onlineStore.online()
-        if (online && !wasOnline) {
-          untracked(() => this.trigger(() => this.syncNow()))
-        }
+        const signedIn = account !== null && account !== syncedFor
+        const reconnected = online && !wasOnline
+        syncedFor = account
         wasOnline = online
+        if (signedIn || reconnected) {
+          untracked(() => this.trigger(() => this.syncForSession(signedIn)))
+        }
       },
       { injector: this.injector }
     )
@@ -177,7 +180,19 @@ export class SyncService {
     void this.trigger(() => this.push())
   }
 
-  private async boot(): Promise<void> {
+  /**
+   * Once, before anything is sent: entries left `syncing` by a crash go back
+   * to pending, and the rows show again what the outbox holds for them.
+   */
+  private recover(): Promise<void> {
+    this.recovering ??= this.recoverOutbox().catch((error: unknown) => {
+      this.recovering = null
+      throw error
+    })
+    return this.recovering
+  }
+
+  private async recoverOutbox(): Promise<void> {
     await this.outbox.resetSyncing()
     try {
       const db = await this.database
@@ -187,9 +202,15 @@ export class SyncService {
     } catch {
       // Only what the rows show: the outbox still holds every change, and the sync goes on.
     }
-    if (untracked(this.onlineStore.online)) {
-      await this.trigger(() => this.syncNow())
+  }
+
+  /** After a sign-in, what waits out a backoff (the old session's refusals) goes at once. */
+  private async syncForSession(signedIn: boolean): Promise<void> {
+    await this.recover()
+    if (signedIn) {
+      await this.outbox.forgetBackoff()
     }
+    await this.syncNow()
   }
 
   private async pullPages(): Promise<void> {
@@ -197,17 +218,25 @@ export class SyncService {
     // A newly mapped entity: the stored cursor skipped its rows, so the first page starts from scratch.
     let fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
     let hasMore = true
+    const owner = await this.meta.get<string>(META_DEVICE_USER)
     while (hasMore) {
+      if (this.signedOut()) {
+        throw new Error('Nobody is signed in')
+      }
       const stored = await this.meta.get<string>(META_CURSOR)
       const cursor = fromScratch ? null : (stored ?? null)
       fromScratch = false
       const result = await this.api.pull(cursor)
       const pulledAt = this.clock()
       const db = await this.database
-      await db.transaction(
+      const ours = await db.transaction(
         'rw',
         [...SYNC_TABLES.map((table) => db.table(table)), db.aiConversations, db.meta, db.outbox],
         async () => {
+          // A sign-out wiped the device while the server answered: these rows are no longer ours to keep.
+          if ((await db.meta.get(META_DEVICE_USER))?.value !== owner) {
+            return false
+          }
           const unsettled = await this.outbox.unsettledByRow(db)
           for (const change of result.changes) {
             await applyServerChange(db, change, unsettled)
@@ -222,9 +251,10 @@ export class SyncService {
             { key: META_LAST_PULL_AT, value: pulledAt },
             { key: META_SYNCED_ENTITIES, value: entities },
           ])
+          return true
         }
       )
-      hasMore = result.hasMore === true
+      hasMore = ours && result.hasMore === true
     }
   }
 
@@ -255,10 +285,11 @@ export class SyncService {
 
   /** Sends what may go now, then pulls; false when it ended without an answer. */
   private async drain(): Promise<boolean> {
+    await this.recover()
     let sent = false
     let answered = true
     for (let next = await this.outbox.nextToSend(); next; next = await this.outbox.nextToSend()) {
-      answered = await this.send(next)
+      answered = !this.signedOut() && (await this.send(next))
       if (!answered) {
         break
       }
@@ -352,9 +383,17 @@ export class SyncService {
     }
   }
 
-  /** Background triggers skip while offline and never throw: a later trigger retries. */
+  /** Known to have no session; before the session is known it is not "signed out" yet. */
+  private signedOut(): boolean {
+    return untracked(this.session.state) === 'anonymous'
+  }
+
+  /**
+   * Background triggers skip while offline or without a session, and never
+   * throw: a later trigger retries.
+   */
   private async trigger(work: () => Promise<void>): Promise<void> {
-    if (!untracked(this.onlineStore.online)) {
+    if (!untracked(this.onlineStore.online) || !untracked(this.session.signedIn)) {
       return
     }
     try {
