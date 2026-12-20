@@ -54,6 +54,7 @@ export interface ApiDefinition {
   trips: {
     index: typeof routes['trips.index']
     store: typeof routes['trips.store']
+    deleted: typeof routes['trips.deleted']
     import: typeof routes['trips.import']
     snapshot: typeof routes['trips.snapshot']
     nights: typeof routes['trips.nights']

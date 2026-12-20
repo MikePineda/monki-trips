@@ -926,6 +926,25 @@ test.group('Tenant isolation', () => {
       await assertUnchanged(victim, assert)
     })
 
+  test("the deleted trips of one account never show another account's", async ({
+    client,
+    assert,
+  }) => {
+    const victim = await makeVictim()
+    victim.trip.deletedAt = DateTime.now()
+    victim.trip.purgeAfter = DateTime.now().plus({ days: 30 })
+    await victim.trip.save()
+    const idsFor = async (user: User) => {
+      const response = await actingAs(client.get('/api/v1/trips/deleted'), user)
+      response.assertStatus(200)
+      return (response.body().data as { id: string }[]).map((trip) => trip.id)
+    }
+
+    assert.deepEqual(await idsFor(await makeUser()), [])
+    assert.deepEqual(await idsFor(victim.editor), [])
+    assert.deepEqual(await idsFor(victim.owner), [victim.trip.id])
+  })
+
   test('a member of the trip is not an attacker: the same routes answer 200 or 403, never 404', async ({
     client,
   }) => {
