@@ -156,4 +156,20 @@ describe('itinerary days', () => {
     expect(days[0].dayNumber).toBeNull()
     expect(days[1].items.map((item) => item.key)).toEqual(['stay:stay:2027-01-20', 'walk:start'])
   })
+
+  it('an event at a time the clocks skipped stays on its day, where its refusal shows', () => {
+    // No instant on the device, so no `startsOn` either; the server refuses the time.
+    const walk = {
+      ...placedEvent('2027-01-21T02:30', 'Asia/Bangkok', { id: 'walk', kind: 'tour' }),
+      startsAt: null,
+      startsOn: null,
+      syncState: 'failed' as const,
+    }
+
+    const days = itineraryDays(TRIP, [walk], [], [])
+
+    expect(days[1].items).toMatchObject([
+      { eventId: 'walk', time: '02:30', atMs: null, syncState: 'failed' },
+    ])
+  })
 })
