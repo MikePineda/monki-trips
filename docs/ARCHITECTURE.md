@@ -73,5 +73,12 @@ counts, offline too. With no session nothing is pulled or pushed: the outbox
 keeps its entries for the same account's next sign-in. A 401 from sync ends the
 session and asks to sign in, like any other call; a 5xx or no answer never does.
 A push that got no answer wakes on its own when the backoff ends, and a pull
-whose cursor moved meanwhile drops its page and asks again. `architecture.spec`
+whose cursor moved meanwhile drops its page and asks again. A sync whose pull
+fails (except with a 401) still tries to push: if that gets no answer either,
+the change goes back as it was, with no attempt counted and no backoff, so the
+next sync sends it at once. When the app maps a new entity the pull goes on
+from its cursor, the only thing that brings deletions, and then reads every
+row from scratch once (`sync.reread`). An accepted deletion takes the older
+changes of the row and of its legs and seats out of the outbox, refused or
+still waiting. `architecture.spec`
 keeps the sync loop, the outbox, Dexie and uuid out of the startup bundle.
