@@ -26,6 +26,7 @@ import {
   tripExpenses,
   tripPhraseCards,
   tripRecord,
+  tripSeats,
   tripSegments,
   tripStops,
   tripTasks,
@@ -36,6 +37,7 @@ import { countKey } from '../../domain/count-key'
 import { countdownKey, countdownParts } from '../../domain/countdown'
 import { formatDayDate } from '../../domain/day-date'
 import { directionsUrl } from '../../domain/directions-link'
+import { eventsWithSyncState } from '../../domain/events-with-sync-state'
 import { fromBaseMinor, localRate } from '../../domain/local-money'
 import { formatMoney } from '../../domain/money'
 import { isIosUserAgent } from '../../domain/platform'
@@ -47,6 +49,7 @@ import { languageForCountry } from '../../domain/phrase-card-languages'
 import { tonightAddressCard } from '../../domain/tonight-address-card'
 import { MkBannerComponent } from '../../shared/ui/banner/banner.component'
 import { MkButtonComponent } from '../../shared/ui/button/button.component'
+import { MkChipComponent } from '../../shared/ui/chip/chip.component'
 import { MkEmptyStateComponent } from '../../shared/ui/empty-state/empty-state.component'
 import { MkIconButtonComponent } from '../../shared/ui/icon-button/icon-button.component'
 import { MkIconComponent } from '../../shared/ui/icon/icon.component'
@@ -77,6 +80,12 @@ const WEATHER_ICONS: Record<WeatherCondition, IconName> = {
   snow: 'snowflake',
 }
 
+/** The chip of a change that waits for the server, or that it refused. */
+const SYNC_LOOK = {
+  pending: { tone: 'neutral', icon: undefined },
+  failed: { tone: 'critical', icon: 'circle-x' },
+} as const
+
 interface DocumentLine {
   id: string
   title: string
@@ -93,6 +102,7 @@ interface DocumentLine {
  * the documents of the day with the print band first; tonight's stay;
  * what is left to spend today; the cached weather. The trip shell floats
  * the expense button above it.
+ * An event whose change waits for the server or was refused says so.
  * Everything comes from the device through the shared pipelines, so the
  * screen works the same with no network. Before the trip it previews
  * day 1.
@@ -104,6 +114,7 @@ interface DocumentLine {
     TranslocoPipe,
     MkBannerComponent,
     MkButtonComponent,
+    MkChipComponent,
     MkEmptyStateComponent,
     MkIconButtonComponent,
     MkIconComponent,
@@ -187,6 +198,17 @@ interface DocumentLine {
                 </a>
               }
             </mk-ticket>
+            @if (nextSync(); as state) {
+              <mk-chip
+                variant="status"
+                [tone]="syncLook[state].tone"
+                [icon]="syncLook[state].icon"
+                data-testid="today.next.sync"
+                [attr.data-state]="state"
+              >
+                {{ 'today.sync.' + state | transloco }}
+              </mk-chip>
+            }
           } @else {
             <mk-empty-state
               layout="compact"
@@ -257,6 +279,19 @@ interface DocumentLine {
               <h2 mk-text variant="heading" data-testid="today.tonight.name">
                 {{ tonight.placeName || tonight.title }}
               </h2>
+              @if (tonightSync(); as state) {
+                <mk-row gap="1">
+                  <mk-chip
+                    variant="status"
+                    [tone]="syncLook[state].tone"
+                    [icon]="syncLook[state].icon"
+                    data-testid="today.tonight.sync"
+                    [attr.data-state]="state"
+                  >
+                    {{ 'today.sync.' + state | transloco }}
+                  </mk-chip>
+                </mk-row>
+              }
               @if (tonight.how === 'transport') {
                 <p mk-text tone="ink-2">{{ 'today.tonight.onBoard' | transloco }}</p>
               }
@@ -378,7 +413,21 @@ interface DocumentLine {
                   {{ 'today.money.overBy' | transloco: { amount: over } }}
                 </p>
               }
-              @if (screen.view.budget.pendingSyncCount > 0) {
+              @if (refusedExpenses() > 0) {
+                <mk-row gap="1">
+                  <mk-chip
+                    variant="status"
+                    [tone]="syncLook.failed.tone"
+                    [icon]="syncLook.failed.icon"
+                    data-testid="today.money.refused"
+                  >
+                    {{
+                      count('money.refused', refusedExpenses())
+                        | transloco: { count: refusedExpenses() }
+                    }}
+                  </mk-chip>
+                </mk-row>
+              } @else if (screen.view.budget.pendingSyncCount > 0) {
                 <p mk-text variant="caption" tone="ink-3" data-testid="today.money.pending">
                   {{
                     count('money.pending', screen.view.budget.pendingSyncCount)
@@ -494,6 +543,7 @@ export default class TodayPage {
   private readonly stops = tripStops(this.tripId)
   private readonly events = tripEvents(this.tripId)
   private readonly segments = tripSegments(this.tripId)
+  private readonly seats = tripSeats(this.tripId)
   private readonly copies = inject(DocumentCopiesStore).copies
   private readonly tasks = tripTasks(this.tripId)
   private readonly expenses = tripExpenses(this.tripId)
@@ -564,6 +614,31 @@ export default class TodayPage {
       directions: event ? directionsUrl(this.platform(), event) : null,
     }
   })
+
+  protected readonly syncLook = SYNC_LOOK
+  /** The sync state of each event, its legs and seats included. */
+  private readonly eventSync = computed(
+    () =>
+      new Map(
+        eventsWithSyncState(this.events(), this.segments(), this.seats()).map((event) => [
+          event.id,
+          event.syncState,
+        ])
+      )
+  )
+  protected readonly nextSync = computed(() =>
+    this.eventSync().get(this.screen()?.view.nextEvent?.eventId ?? '')
+  )
+  protected readonly tonightSync = computed(() =>
+    this.eventSync().get(this.screen()?.view.tonight?.eventId ?? '')
+  )
+  /** Expenses the server refused; like the waiting ones, they count in what is left. */
+  protected readonly refusedExpenses = computed(
+    () =>
+      this.expenses().filter(
+        (expense) => expense.kind !== 'settlement' && expense.syncState === 'failed'
+      ).length
+  )
 
   /** The day Today shows (day 1 before the trip): the vault picks its documents. */
   private readonly shownDate = computed(() => this.screen()?.view.today ?? '')

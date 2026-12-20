@@ -1,9 +1,15 @@
 import 'fake-indexeddb/auto'
-import { DIALOG_DATA, DialogRef } from '@angular/cdk/dialog'
+import { DIALOG_DATA, Dialog, DialogRef } from '@angular/cdk/dialog'
 import { TestBed } from '@angular/core/testing'
 import { provideRouter } from '@angular/router'
 import { apiFakes, provideApiTesting } from '../../../../testing/api-testing'
-import { DEMO_TRIP_ID, DEMO_TRIP_RECORD, placedEvent } from '../../../../testing/fake-trip-content'
+import {
+  DEMO_TRIP_ID,
+  DEMO_TRIP_RECORD,
+  blankSeat,
+  blankSegment,
+  placedEvent,
+} from '../../../../testing/fake-trip-content'
 import { i18nTesting } from '../../../../testing/i18n-testing'
 import {
   freshOfflineDb,
@@ -13,6 +19,7 @@ import {
 import { settle } from '../../../../testing/settle'
 import type { MonkiTripsDb } from '../../../core/offline/db'
 import { toDocumentRecord } from '../../../core/offline/document-record'
+import { OutboxStore } from '../../../core/offline/outbox.store'
 import { documentRow } from '../../../../testing/fake-documents-api'
 import { EventDetailSheet, type EventDetailData } from './event-detail.sheet'
 
@@ -151,5 +158,92 @@ describe('EventDetailSheet', () => {
     expect(closed).toBe(1)
     expect(await db.outbox.count()).toBe(0)
     vi.useRealTimers()
+  })
+
+  describe('a change the server has not taken', () => {
+    const ANDROID = 'Mozilla/5.0 (Linux; Android 14) Chrome/130'
+    const marks = (host: HTMLElement) =>
+      ['pending', 'refused', 'review'].filter((id) =>
+        host.querySelector(`[data-testid="events.detail.${id}"]`)
+      )
+
+    afterEach(() => {
+      TestBed.inject(Dialog).closeAll()
+      document.querySelector('[data-spec-host]')?.remove()
+    })
+
+    it('says pending or refused, never both, and nothing once settled', async () => {
+      const { fixture, host } = await render(ANDROID)
+      const until = (expected: string[]) =>
+        vi.waitFor(() => {
+          fixture.detectChanges()
+          expect(marks(host)).toEqual(expected)
+        })
+      await until([])
+
+      await db.events.update('inn', { syncState: 'pending' })
+      await until(['pending'])
+
+      await db.events.update('inn', { syncState: 'failed' })
+      await until(['refused', 'review'])
+      const mark = host.querySelector('[data-testid="events.detail.refused"]')!
+      expect(mark.textContent?.trim()).toBe('Needs attention')
+      expect(mark.querySelector('use')?.getAttribute('href')).toBe('sprite/lucide.svg#circle-x')
+
+      await db.events.update('inn', { syncState: undefined })
+      await until([])
+    })
+
+    it('a refused leg or seat marks the event', async () => {
+      await db.segments.put(blankSegment({ id: 'g1', eventId: 'inn' }))
+      await db.seats.put({ ...blankSeat({ segmentId: 'g1' }), syncState: 'failed' })
+      const { fixture, host } = await render(ANDROID)
+
+      await vi.waitFor(() => {
+        fixture.detectChanges()
+        expect(marks(host)).toEqual(['refused', 'review'])
+      })
+    })
+
+    it('"Review" opens the Pending sheet over the event, and the focus stays in the event once solved', async () => {
+      const { fixture, host } = await render(ANDROID)
+      host.setAttribute('data-spec-host', '')
+      host.tabIndex = -1
+      document.body.append(host)
+      const outbox = TestBed.inject(OutboxStore)
+      const entry = await outbox.enqueue({
+        tripId: DEMO_TRIP_ID,
+        kind: 'event.upsert',
+        payload: {},
+      })
+      await outbox.markSyncing(entry.id)
+      await outbox.reject(entry.id, 'Not valid')
+      await db.events.update('inn', { syncState: 'failed' })
+      const review = await vi.waitFor(() => {
+        fixture.detectChanges()
+        const found = host.querySelector<HTMLButtonElement>('[data-testid="events.detail.review"]')
+        expect(found).not.toBeNull()
+        return found!
+      })
+      expect(review.textContent?.trim()).toBe('Review')
+      expect(review.getAttribute('aria-haspopup')).toBe('dialog')
+
+      review.focus()
+      review.click()
+      review.click()
+      await vi.waitFor(() => expect(document.querySelector('app-pending-sheet')).not.toBeNull())
+      expect(TestBed.inject(Dialog).openDialogs).toHaveLength(1)
+      expect(closed).toBe(0)
+
+      // The last refused change settles: the sheet closes by itself, then the mark leaves.
+      await outbox.discard(entry.id)
+      await vi.waitFor(() => expect(document.querySelector('app-pending-sheet')).toBeNull())
+      await db.events.update('inn', { syncState: undefined })
+      await vi.waitFor(() => {
+        fixture.detectChanges()
+        expect(marks(host)).toEqual([])
+        expect(document.activeElement).toBe(host.querySelector('[data-testid="ui.sheet.close"]'))
+      })
+    })
   })
 })

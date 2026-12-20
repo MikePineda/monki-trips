@@ -5,8 +5,8 @@ import { UpdateService } from '../../core/pwa/update.service'
 import { MkBannerComponent } from '../../shared/ui/banner/banner.component'
 import { MkButtonComponent } from '../../shared/ui/button/button.component'
 import { MkConnectionIndicatorComponent } from '../../shared/ui/connection-status/connection-indicator.component'
-import { SheetService } from '../../shared/ui/sheet/sheet.service'
 import { MkTopBarComponent } from '../../shared/ui/top-bar/top-bar.component'
+import { PendingSheetOpener } from './pending-sheet.opener'
 
 /**
  * The header every frame shares: the top bar with an optional back link,
@@ -59,35 +59,10 @@ export class ShellHeaderComponent {
 
   protected readonly connection = inject(ConnectionStatusStore)
   protected readonly updates = inject(UpdateService)
-  private readonly sheets = inject(SheetService)
+  private readonly pending = inject(PendingSheetOpener)
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef)
-  private opening = false
 
-  /** The sheet loads when asked for; a second tap meanwhile opens nothing more. */
-  protected async openPending(): Promise<void> {
-    if (this.opening) {
-      return
-    }
-    this.opening = true
-    try {
-      const { PendingSheet } = await import('../../features/pending/pending.sheet')
-      this.sheets.open(PendingSheet).closed.subscribe(() => this.keepFocus())
-    } finally {
-      this.opening = false
-    }
-  }
-
-  /**
-   * The sheet gives the focus back to the indicator. With the last change
-   * settled its button is gone: the header's first control takes it.
-   */
-  private keepFocus(): void {
-    setTimeout(() => {
-      const { ownerDocument } = this.host.nativeElement
-      const active = ownerDocument.activeElement
-      if (!active || active === ownerDocument.body) {
-        this.host.nativeElement.querySelector<HTMLElement>('a[href], button')?.focus()
-      }
-    })
+  protected openPending(): void {
+    void this.pending.open(this.host.nativeElement)
   }
 }

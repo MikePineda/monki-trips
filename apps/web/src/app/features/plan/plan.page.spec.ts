@@ -6,6 +6,7 @@ import { apiFakes, provideApiTesting } from '../../../testing/api-testing'
 import {
   DEMO_TRIP_ID,
   DEMO_TRIP_RECORD,
+  blankSeat,
   blankSegment,
   blankStop,
   placedEvent,
@@ -206,5 +207,44 @@ describe('PlanPage', () => {
       expect(host.textContent).toContain('Harbour walk')
     })
     expect(host.textContent).toContain('Pending')
+  })
+
+  it('a day marks the events whose change waits or was refused, by their legs and seats too', async () => {
+    const at = (time: string, id: string, title: string) =>
+      placedEvent(`2027-01-20T${time}`, 'Asia/Bangkok', { id, title, kind: 'tour' })
+    await db.events.bulkPut([
+      at('08:00', 'settled', 'Breakfast'),
+      { ...at('09:00', 'waits', 'Market'), syncState: 'pending' },
+      { ...at('10:00', 'refused', 'Night walk'), syncState: 'failed' },
+      { ...at('11:00', 'flight', 'Flight'), kind: 'flight', syncState: 'pending' },
+    ])
+    await db.segments.put(
+      blankSegment({ id: 'g1', eventId: 'flight', departsLocal: '2027-01-20T11:00' })
+    )
+    await db.seats.put({ ...blankSeat({ segmentId: 'g1' }), syncState: 'failed' })
+    const { fixture, host } = await render()
+    const badges = () =>
+      [...host.querySelectorAll('[data-testid="plan.event"]')].map((row) => [
+        row.querySelector('.mk-event__badge')?.textContent?.trim() ?? null,
+        row.querySelector('.mk-event__badge use')?.getAttribute('href') ?? null,
+      ])
+    const refused = ['Needs attention', 'sprite/lucide.svg#circle-x']
+
+    await vi.waitFor(() => {
+      fixture.detectChanges()
+      expect(badges()).toEqual([[null, null], ['Pending', null], refused, refused])
+    })
+
+    await db.events.update('refused', { syncState: undefined })
+    await db.seats.update('seat-1', { syncState: undefined })
+    await vi.waitFor(() => {
+      fixture.detectChanges()
+      expect(badges()).toEqual([
+        [null, null],
+        ['Pending', null],
+        [null, null],
+        ['Pending', null],
+      ])
+    })
   })
 })

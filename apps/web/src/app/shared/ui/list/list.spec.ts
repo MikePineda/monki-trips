@@ -46,6 +46,17 @@ import { MkListComponent } from './list.component'
       </mk-event-row>
       <mk-event-row time="All day" title="Harbour Inn" meta="Night 1 of 2" icon="bed-double" />
     </mk-list>
+    <mk-list>
+      <mk-event-row time="08:00" title="Ferry" badge="Pending" testId="probe.event.pending" />
+      <mk-event-row
+        time="09:00"
+        title="Night walk"
+        badge="Needs attention"
+        [refused]="true"
+        [link]="['/t', 'trip-1', 'plan', 'e', 'event-2']"
+        testId="probe.event.refused"
+      />
+    </mk-list>
   `,
 })
 class Host {}
@@ -142,5 +153,16 @@ describe('mk-list rows', () => {
     // At most two lines (line-clamp, measured in J05c), then the rest is hidden.
     expect(value.overflow).toBe('hidden')
     expect(row.querySelector('.mk-row__chevron')).not.toBeNull()
+  })
+
+  it('the badge of a refused event carries the icon beside its word; a plain badge has none', () => {
+    const host = render()
+    const badges = [...host.querySelectorAll('.mk-event__badge')]
+
+    expect(badges.map((badge) => badge.textContent?.trim())).toEqual(['Pending', 'Needs attention'])
+    expect(badges.map((badge) => badge.querySelector('use')?.getAttribute('href') ?? null)).toEqual(
+      [null, 'sprite/lucide.svg#circle-x']
+    )
+    expect(badges[1].closest('a')?.getAttribute('data-testid')).toBe('probe.event.refused')
   })
 })

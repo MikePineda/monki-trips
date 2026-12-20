@@ -11,6 +11,7 @@ import { MkCheckRowComponent } from './check-row.component'
       meta="Due Sat 1 Mar"
       [checked]="checked()"
       [pending]="pending()"
+      [refused]="refused()"
       (checkedChange)="asked.set($event)"
       testId="probe.row"
     >
@@ -21,6 +22,7 @@ import { MkCheckRowComponent } from './check-row.component'
 class Host {
   readonly checked = signal(false)
   readonly pending = signal(false)
+  readonly refused = signal(false)
   readonly asked = signal<boolean | null>(null)
 }
 
@@ -74,5 +76,27 @@ describe('mk-check-row', () => {
     expect(host.querySelector('[data-testid="ui.checkRow.pending"]')?.textContent).toContain(
       'pending'
     )
+  })
+
+  it('says a change was refused with an icon and words, and refused wins over pending', () => {
+    const { fixture, host, row } = render()
+    const refused = () => host.querySelector('[data-testid="ui.checkRow.refused"]')
+    expect(refused()).toBeNull()
+
+    fixture.componentInstance.pending.set(true)
+    fixture.componentInstance.refused.set(true)
+    fixture.detectChanges()
+
+    expect(refused()?.textContent?.trim()).toBe('needs attention')
+    expect(refused()?.querySelector('use')?.getAttribute('href')).toBe('sprite/lucide.svg#circle-x')
+    expect(row().hasAttribute('data-refused')).toBe(true)
+    expect(row().hasAttribute('data-pending')).toBe(false)
+    expect(host.querySelector('[data-testid="ui.checkRow.pending"]')).toBeNull()
+
+    fixture.componentInstance.refused.set(false)
+    fixture.componentInstance.pending.set(false)
+    fixture.detectChanges()
+    expect(refused()).toBeNull()
+    expect(row().hasAttribute('data-refused')).toBe(false)
   })
 })

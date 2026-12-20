@@ -8,6 +8,7 @@ import {
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
 import { settle } from '../../../testing/settle'
+import { taskFixture } from '../../../testing/task-fixtures'
 import type { MonkiTripsDb } from '../../core/offline/db'
 import { outboxMutation } from '../../core/offline/mutation'
 import { SyncService } from '../../core/offline/sync.service'
@@ -138,5 +139,27 @@ describe('ChecklistPage', () => {
       (task) => task.templateItemKey === 'documents.passport'
     )
     expect(passport?.doneAt).not.toBeNull()
+  })
+
+  it('an item says whether its last change waits, was refused or is settled', async () => {
+    const [waits, refused, settled] = PRE_TRIP_TEMPLATE
+    await db.tasks.bulkPut([
+      taskFixture({ id: 'k1', templateItemKey: waits.key, syncState: 'pending' }),
+      taskFixture({ id: 'k2', templateItemKey: refused.key, syncState: 'failed' }),
+      taskFixture({ id: 'k3', templateItemKey: settled.key }),
+    ])
+    const { host, itemKeys, until } = await render()
+    await until(() => expect(itemKeys()).toHaveLength(3))
+    const marks = () =>
+      [waits, refused, settled].map((item) =>
+        ['pending', 'refused'].filter((state) =>
+          host.querySelector(`[data-item-key="${item.key}"] [data-testid="ui.checkRow.${state}"]`)
+        )
+      )
+
+    expect(marks()).toEqual([['pending'], ['refused'], []])
+
+    await db.tasks.update('k2', { syncState: undefined })
+    await until(() => expect(marks()).toEqual([['pending'], [], []]))
   })
 })

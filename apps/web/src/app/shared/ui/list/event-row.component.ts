@@ -11,7 +11,8 @@ import type { IconName } from '../icon/icon-names'
  * (`[mkRowAction]`, usually the "Directions" link). Lodging rows pass the
  * `bed-double` icon and "Night 1 of 2" as meta. With `link` the time, icon
  * and text become one navigation target (the event detail); the action
- * stays its own target. `tone` dims a cancelled event or an idea.
+ * stays its own target. `tone` dims a cancelled event or an idea. The
+ * badge of a `refused` change carries circle-x beside its word.
  */
 @Component({
   selector: 'mk-event-row',
@@ -83,6 +84,16 @@ import type { IconName } from '../icon/icon-names'
       display: block;
       color: var(--ink-3);
     }
+    .mk-event__badge[data-refused] {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--space-half);
+      color: var(--ink-2);
+    }
+    .mk-event__badge mk-icon {
+      flex: none;
+      color: var(--status-critical);
+    }
   `,
   template: `
     <ng-template #body>
@@ -101,7 +112,12 @@ import type { IconName } from '../icon/icon-names'
           <span class="mk-event__meta mk-type-caption">{{ meta }}</span>
         }
         @if (badge(); as badge) {
-          <span class="mk-event__badge mk-type-caption">{{ badge }}</span>
+          <span class="mk-event__badge mk-type-caption" [attr.data-refused]="refused() ? '' : null">
+            @if (refused()) {
+              <mk-icon name="circle-x" [size]="16" />
+            }
+            {{ badge }}
+          </span>
         }
       </span>
     </ng-template>
@@ -124,6 +140,8 @@ export class MkEventRowComponent {
   readonly icon = input<IconName>()
   /** A second caption line: the sync state ("Pending") or a status word. */
   readonly badge = input<string>()
+  /** The badge says that the server refused a change: it gets its icon. */
+  readonly refused = input(false)
   /** `muted` for a cancelled event or a mere idea. */
   readonly tone = input<'default' | 'muted'>('default')
   readonly link = input<string | readonly string[]>()

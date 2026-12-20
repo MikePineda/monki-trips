@@ -97,6 +97,7 @@ interface ChecklistGroup {
                   [title]="titleOf(task)"
                   [checked]="isDone(task)"
                   [pending]="task.syncState === 'pending'"
+                  [refused]="task.syncState === 'failed'"
                   testId="checklist.item"
                   [attr.data-item-key]="task.templateItemKey"
                   (checkedChange)="setDone(task, $event)"
