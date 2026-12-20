@@ -6,14 +6,15 @@ import { RAW_KEY, signIn } from '../sign-in.ts'
 /**
  * J06b: a task added with no connection is queued on the device, shows as
  * pending, and reaches the server exactly once when the connection comes
- * back; the pre-trip checklist template then adds its items. The service
- * worker is blocked so the journey proves the outbox, not the cache (J07
- * covers the cold offline boot).
+ * back; a task deleted from its sheet stays deleted, unless it is undone;
+ * the pre-trip checklist template then adds its items. The service worker
+ * is blocked so the journey proves the outbox, not the cache (J07 covers
+ * the cold offline boot).
  */
 test.use({ serviceWorkers: 'block' })
 
 test.describe('J06b tasks offline and the pre-trip checklist', () => {
-  // Both tests start by wiping the account's trips: run them one after the other.
+  // Every test starts by wiping the account's trips: run them one after the other.
   test.describe.configure({ mode: 'default' })
 
   let solo: E2eAccount
@@ -80,6 +81,60 @@ test.describe('J06b tasks offline and the pre-trip checklist', () => {
       await api.dispose()
     }
     expect(await page.locator('body').innerText()).not.toMatch(RAW_KEY)
+  })
+
+  test('a task deleted from its sheet leaves the list and stays deleted after a reload, and undo brings it back', async ({
+    page,
+  }) => {
+    const api = await ApiSession.signIn(solo)
+    const titles = async () => (await api.snapshot(tripId)).tasks.map((task) => task.title).sort()
+    const row = (title: string) => page.getByTestId('tasks.item').filter({ hasText: title })
+    const deleteFromSheet = async (title: string) => {
+      await row(title).getByTestId('tasks.item.edit').click()
+      await page.getByTestId('tasks.edit.delete').click()
+      await expect(page.getByTestId('tasks.edit.delete')).toHaveCount(0)
+      await expect(row(title)).toHaveCount(0)
+    }
+    try {
+      await signIn(page, solo)
+      await page.goto(`/t/${tripId}/more/tasks`)
+      for (const title of ['Water the plants', 'Pack the charger']) {
+        await page.getByTestId('tasks.add.title').fill(title)
+        await page.getByTestId('tasks.add.submit').click()
+        await expect(row(title)).toBeVisible()
+      }
+      await expect
+        .poll(titles, { timeout: 15_000 })
+        .toEqual(['Pack the charger', 'Water the plants'])
+
+      await deleteFromSheet('Water the plants')
+      await expect(page.getByTestId('ui.toast')).toContainText('Task deleted')
+      await expect.poll(titles, { timeout: 15_000 }).toEqual(['Pack the charger'])
+
+      // The page asks for a sync when it opens: wait for it before looking again.
+      const pulled = page.waitForResponse(
+        (response) => response.url().includes('/api/v1/sync/pull') && response.ok()
+      )
+      await page.reload()
+      await pulled
+      await expect(row('Pack the charger')).toBeVisible()
+      await expect(row('Water the plants')).toHaveCount(0)
+
+      await deleteFromSheet('Pack the charger')
+      await page
+        .getByTestId('ui.toast')
+        .filter({ hasText: 'Task deleted' })
+        .getByTestId('ui.toast.action')
+        .click()
+      await expect(row('Pack the charger')).toHaveCount(1)
+      await expect(row('Pack the charger').getByTestId('ui.checkRow.pending')).toHaveCount(0, {
+        timeout: 15_000,
+      })
+      await expect.poll(titles, { timeout: 15_000 }).toEqual(['Pack the charger'])
+      expect(await page.locator('body').innerText()).not.toMatch(RAW_KEY)
+    } finally {
+      await api.dispose()
+    }
   })
 
   test('adding the pre-trip checklist creates its items as tasks, grouped by category', async ({

@@ -11,6 +11,7 @@ import { MkInputDirective } from '../../shared/ui/field/input.directive'
 import { MkRowComponent, MkRowGrowDirective } from '../../shared/ui/layout/row.component'
 import { MkStackComponent } from '../../shared/ui/layout/stack.component'
 import { MkSheetComponent } from '../../shared/ui/sheet/sheet.component'
+import { MkTextComponent } from '../../shared/ui/text/text.component'
 import { provideTasksI18n } from './tasks-i18n'
 import { TasksStore, type TaskChanges } from './tasks.store'
 
@@ -51,6 +52,7 @@ interface TaskEditModel {
     MkStackComponent,
     MkRowComponent,
     MkRowGrowDirective,
+    MkTextComponent,
   ],
   providers: [provideTasksI18n()],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -105,6 +107,17 @@ interface TaskEditModel {
               data-testid="tasks.edit.notes"
             ></textarea>
           </mk-field>
+          @if (deleteFailed()) {
+            <p
+              mk-text
+              variant="caption"
+              tone="status-critical"
+              role="alert"
+              data-testid="tasks.edit.deleteFailed"
+            >
+              {{ 'tasks.edit.deleteFailed' | transloco }}
+            </p>
+          }
           <button
             mk-button
             variant="destructive"
@@ -138,6 +151,7 @@ export class TaskEditSheet {
   protected readonly priorities = TASK_PRIORITIES
   protected readonly fieldError = fieldError
   protected readonly busy = signal(false)
+  protected readonly deleteFailed = signal(false)
   protected readonly model = signal<TaskEditModel>({
     title: this.data.task.title,
     notes: this.data.task.notes ?? '',
@@ -176,9 +190,12 @@ export class TaskEditSheet {
 
   protected async remove(): Promise<void> {
     this.busy.set(true)
+    this.deleteFailed.set(false)
     try {
       await this.store.remove(this.data.task.id)
       this.ref.close({ outcome: 'deleted', task: this.data.task })
+    } catch {
+      this.deleteFailed.set(true)
     } finally {
       this.busy.set(false)
     }

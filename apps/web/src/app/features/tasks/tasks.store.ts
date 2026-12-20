@@ -95,13 +95,17 @@ export class TasksStore {
     await this.change(id, changes, this.clock())
   }
 
-  /** Removes the task from the device and queues its deletion. */
+  /** Removes the task from the device and queues its deletion; one that already left is no error. */
   async remove(id: string): Promise<void> {
     const now = this.clock()
     const db = await this.database
     await db.transaction('rw', [db.tasks, db.outbox], async () => {
+      const task = await db.tasks.get(id)
+      if (!task) {
+        return
+      }
       await db.tasks.delete(id)
-      await this.outbox.enqueueMutation(db, await this.tripOf(id, db), {
+      await this.outbox.enqueueMutation(db, task.tripId, {
         entity: 'task',
         op: 'delete',
         id,
@@ -214,14 +218,6 @@ export class TasksStore {
       await this.outbox.enqueueMutation(db, record.tripId, mutation)
     })
     this.sync.requestPush()
-  }
-
-  private async tripOf(id: string, db: Awaited<typeof this.database>): Promise<string> {
-    const task = await db.tasks.get(id)
-    if (!task) {
-      throw new Error(`Task not found on this device: ${id}`)
-    }
-    return task.tripId
   }
 }
 
