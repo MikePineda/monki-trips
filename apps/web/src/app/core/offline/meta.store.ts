@@ -4,6 +4,12 @@ import { liveSignal } from './live'
 
 /** Known meta keys. */
 export const META_CURSOR = 'sync.cursor'
+/**
+ * Set after a lost answer: everything has to be read again from scratch,
+ * beside the stored cursor. Holds how far that got: '' at the start, then
+ * the cursor of its next page. Gone once it has finished.
+ */
+export const META_REREAD = 'sync.reread'
 export const META_LAST_PULL_AT = 'sync.lastPullAt'
 /** The mapped sync entities the stored cursor was built with (`syncedEntitiesKey`). */
 export const META_SYNCED_ENTITIES = 'sync.entities'
