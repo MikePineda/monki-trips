@@ -196,7 +196,15 @@ describe('MoneyPage', () => {
     expect(ramen.textContent).toContain('waiting for rate')
     expect(ramen.textContent).toContain('add details')
     expect(ramen.textContent).toContain('pending')
-    expect(host.querySelector('[data-expense-id="lunch"]')?.textContent).toContain('A$15.00')
+    const lunch = host.querySelector('[data-expense-id="lunch"]')!
+    expect(lunch.textContent).toContain('A$15.00')
+    expect(lunch.textContent).not.toContain('needs attention')
+    await db.expenses.update('lunch', { syncState: 'failed' })
+    await until(() =>
+      expect(host.querySelector('[data-expense-id="lunch"]')?.textContent).toContain(
+        'needs attention'
+      )
+    )
 
     await tap(
       host.querySelector<HTMLElement>(

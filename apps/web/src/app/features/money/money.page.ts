@@ -707,8 +707,8 @@ export default class MoneyPage {
     }
     if (expense.needsDetails)
       parts.push(this.transloco.translate('money.expenses.row.needsDetails'))
-    if (expense.syncState === 'pending') {
-      parts.push(this.transloco.translate('money.expenses.row.pending'))
+    if (expense.syncState) {
+      parts.push(this.transloco.translate(`money.expenses.row.${expense.syncState}`))
     }
     return parts.filter(Boolean).join(' · ')
   }
