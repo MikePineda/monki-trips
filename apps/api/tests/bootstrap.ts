@@ -47,6 +47,11 @@ export const runnerHooks: Required<Pick<Config, 'setup' | 'teardown'>> = {
 export const configureSuite: Config['configureSuite'] = (suite) => {
   if (suite.name === 'functional') {
     suite.setup(() => testUtils.db().migrate())
+    suite.setup(async () => {
+      // Imported here: the unit suite never boots the limiter or its database.
+      const { keepLimiterInTransaction } = await import('#tests/helpers/limiter_in_transaction')
+      keepLimiterInTransaction()
+    })
     suite.onGroup((group) => {
       group.each.setup(async () => {
         const rollback = await testUtils.db().wrapInGlobalTransaction()
