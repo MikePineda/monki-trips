@@ -235,6 +235,10 @@ export class SyncService {
     await this.outbox.resetSyncing()
     try {
       const db = await this.database
+      if ((await db.outbox.count()) === 0) {
+        // Nothing to put back: the first screen reads its tables without waiting for this.
+        return
+      }
       await db.transaction('rw', serverChangeTables(db), async () =>
         restoreRows(db, await this.outbox.unsettledByRow(db))
       )
