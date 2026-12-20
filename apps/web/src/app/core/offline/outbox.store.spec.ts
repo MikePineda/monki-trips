@@ -163,13 +163,19 @@ describe('OutboxStore', () => {
     }
   })
 
-  it('a mutation waiting for its backoff does not hold back a newer one', async () => {
+  it('a mutation waiting for its backoff holds back the newer ones of its trip, not other trips', async () => {
     const waiting = await outbox.enqueue(EXPENSE)
-    const fresh = await outbox.enqueue(EXPENSE)
+    const sameTrip = await outbox.enqueue(EXPENSE)
     await outbox.markSyncing(waiting.id)
     await outbox.scheduleRetry(waiting.id)
+    expect(await outbox.nextToSend()).toBeUndefined()
 
-    expect((await outbox.nextToSend())?.id).toBe(fresh.id)
+    const otherTrip = await outbox.enqueue({ ...EXPENSE, tripId: 't2' })
+    expect((await outbox.nextToSend())?.id).toBe(otherTrip.id)
+
+    clock.advance(1000)
+    expect((await outbox.nextToSend())?.id).toBe(waiting.id)
+    expect(sameTrip.id > waiting.id).toBe(true)
   })
 
   it('retry by the user starts the attempts over', async () => {

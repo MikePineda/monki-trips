@@ -131,7 +131,8 @@ export class SyncService {
    * Sends the outbox until it is empty or the network fails. A concurrent
    * call joins the push already running instead of starting a second one;
    * that one looks at the outbox again before it ends, so a mutation queued
-   * while it was finishing is not left behind.
+   * while it was finishing is not left behind. Without an answer it just
+   * ends: what could not go waits for its backoff and the next trigger.
    */
   push(): Promise<void> {
     if (this.pushing) {
@@ -139,12 +140,16 @@ export class SyncService {
       return this.pushing
     }
     this.pushing = this.track(async () => {
-      do {
-        this.pushAgain = false
-        await this.drain()
-      } while (this.pushAgain)
-    }).finally(() => {
-      this.pushing = null
+      try {
+        let answered: boolean
+        do {
+          this.pushAgain = false
+          answered = await this.drain()
+        } while (answered && this.pushAgain)
+      } finally {
+        // In the same step as the last look at `pushAgain`: a push asked for from here on starts anew.
+        this.pushing = null
+      }
     })
     return this.pushing
   }
@@ -220,17 +225,21 @@ export class SyncService {
     )
   }
 
-  private async drain(): Promise<void> {
-    let answered = false
+  /** Sends what may go now, then pulls; false when it ended without an answer. */
+  private async drain(): Promise<boolean> {
+    let sent = false
+    let answered = true
     for (let next = await this.outbox.nextToSend(); next; next = await this.outbox.nextToSend()) {
-      if (!(await this.send(next))) {
+      answered = await this.send(next)
+      if (!answered) {
         break
       }
-      answered = true
+      sent = true
     }
-    if (answered) {
+    if (sent) {
       await this.trigger(() => this.pull())
     }
+    return answered
   }
 
   /** Sends one mutation; false when there was no answer (retry later). */

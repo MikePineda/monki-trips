@@ -126,16 +126,23 @@ export class OutboxStore {
     )
   }
 
-  /** The oldest pending entry whose backoff has elapsed. */
+  /**
+   * The oldest pending entry that may go now. An entry waiting for its
+   * backoff holds back the newer ones of its trip (a leg never travels
+   * before its event); other trips go on.
+   */
   async nextToSend(): Promise<OutboxRecord | undefined> {
     const now = Date.parse(this.clock())
     const db = await this.database
-    const ready = await db.outbox
-      .where('state')
-      .equals('pending')
-      .filter((entry) => entry.nextAttemptAt === null || Date.parse(entry.nextAttemptAt) <= now)
-      .toArray()
-    return fifo(ready)[0]
+    const waiting = new Set<string>()
+    for (const entry of fifo(await db.outbox.where('state').equals('pending').toArray())) {
+      if (entry.nextAttemptAt !== null && Date.parse(entry.nextAttemptAt) > now) {
+        waiting.add(entry.tripId)
+      } else if (!waiting.has(entry.tripId)) {
+        return entry
+      }
+    }
+    return undefined
   }
 
   markSyncing(id: string): Promise<void> {
