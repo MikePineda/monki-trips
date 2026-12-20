@@ -84,5 +84,8 @@ still waiting. Tabs share one outbox: an entry being sent, by any tab, holds
 the other changes of its row and those that name it, so a deletion never
 overtakes the creation of its row. When the sending tab is killed, any tab takes
 the entry back 60 seconds after it left and sends it again with the same
-mutation id, which the server applies once. `architecture.spec`
+mutation id, which the server applies once; an answer that reaches the first tab
+after that settles nothing. The outbox keeps the order things were done in even
+when the device's clock goes back: a new entry is always stamped after the
+newest one waiting. `architecture.spec`
 keeps the sync loop, the outbox, Dexie and uuid out of the startup bundle.
