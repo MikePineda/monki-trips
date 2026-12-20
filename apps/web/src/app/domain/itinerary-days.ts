@@ -123,10 +123,11 @@ export function itineraryDays(
       }
       continue
     }
-    if (!event.startsLocal || !event.startsOn) {
+    if (!event.startsLocal) {
       continue
     }
-    const start = event.startsOn
+    // A local time the clocks skipped has no instant and no `startsOn`: its day still shows it.
+    const start = event.startsOn ?? localDateOf(event.startsLocal)
     if (event.kind === 'lodging') {
       const checkOut = event.endsLocal ? localDateOf(event.endsLocal) : addDays(start, 1)
       const total = Math.max(1, daysBetween(start, checkOut))
