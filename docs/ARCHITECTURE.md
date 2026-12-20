@@ -70,5 +70,8 @@ endpoint with per-field last-write-wins.
 On the device, `SyncStarter` (startup bundle) loads `SyncService`, the outbox
 and their mappers as a lazy chunk once somebody is signed in; a cached session
 counts, offline too. With no session nothing is pulled or pushed: the outbox
-keeps its entries for the same account's next sign-in. `architecture.spec`
+keeps its entries for the same account's next sign-in. A 401 from sync ends the
+session and asks to sign in, like any other call; a 5xx or no answer never does.
+A push that got no answer wakes on its own when the backoff ends, and a pull
+whose cursor moved meanwhile drops its page and asks again. `architecture.spec`
 keeps the sync loop, the outbox, Dexie and uuid out of the startup bundle.
