@@ -188,6 +188,7 @@ export class DemoTrip {
       costCurrency: 'THB',
       placeName: 'Riverside Inn',
       address: '1 Demo Road, River City',
+      phone: '+1 555 0100',
     })
     await push('event', {
       kind: 'train',

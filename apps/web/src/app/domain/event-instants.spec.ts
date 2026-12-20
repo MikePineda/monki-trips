@@ -17,6 +17,14 @@ describe('event instants', () => {
     expect(event?.segments).toBeUndefined()
   })
 
+  it('carries what tonight shows: the address in both scripts and the phone', () => {
+    const contact = { address: '14 Quay Lane', addressLocal: 'Οδός 14', phone: '+1 555 0100' }
+
+    expect(toDomainEvent(placedEvent('2027-01-21T15:00', 'Asia/Bangkok', contact))).toMatchObject(
+      contact
+    )
+  })
+
   it('nests the legs of a transport under their event', () => {
     const event = toDomainEvent(
       placedEvent('2027-01-20T09:30', 'Asia/Bangkok', { id: 'f1', kind: 'flight' }),

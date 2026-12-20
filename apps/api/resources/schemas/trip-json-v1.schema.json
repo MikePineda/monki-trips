@@ -165,6 +165,7 @@
         "placeName": { "$ref": "#/$defs/text" },
         "address": { "$ref": "#/$defs/text" },
         "addressLocal": { "$ref": "#/$defs/text" },
+        "phone": { "$ref": "#/$defs/text" },
         "lat": { "$ref": "#/$defs/number" },
         "lng": { "$ref": "#/$defs/number" },
         "providerName": { "$ref": "#/$defs/text" },

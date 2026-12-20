@@ -12,11 +12,9 @@ import type { IsoInstant, IsoLocalDateTime } from './domain/zoned_instant.ts'
 /**
  * The fields an event row shares with the domain's `TripEvent`, always
  * present on the wire (null when empty). The domain's resolved instants and
- * nested segments are replaced by the stored columns; `phone` has no column.
+ * nested segments are replaced by the stored columns.
  */
-type TripEventRowFields = Required<
-  Omit<TripEvent, 'starts' | 'ends' | 'segments' | 'costMinor' | 'phone'>
->
+type TripEventRowFields = Required<Omit<TripEvent, 'starts' | 'ends' | 'segments' | 'costMinor'>>
 
 /**
  * An event as the API returns it. Local times are `YYYY-MM-DDTHH:mm:ss`

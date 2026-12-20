@@ -126,6 +126,8 @@ export interface TripJsonEvent {
   placeName: string | null
   address: string | null
   addressLocal: string | null
+  /** Phone number of the place; absent in files written before the field existed. */
+  phone?: string | null
   lat: number | null
   lng: number | null
   providerName: string | null

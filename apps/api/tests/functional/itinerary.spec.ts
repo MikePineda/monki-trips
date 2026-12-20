@@ -147,6 +147,74 @@ test.group('Itinerary', (group) => {
     )
   })
 
+  test('a lodging keeps its phone as written: {$self}')
+    .with(['+1 555 0100', '(02) 5550 0100 ext. 12', '+44 (0)20 5550 0100', '*123#'])
+    .run(async ({ client, assert }, phone) => {
+      const owner = await makeUser()
+      const trip = await makeTrip(owner)
+
+      const row = await pushApplied(
+        client,
+        owner,
+        mutation(trip.id, 'event', { kind: 'lodging', title: 'Inn', phone: `  ${phone} ` })
+      )
+
+      assert.equal(row.phone, phone)
+    })
+
+  test('a device that does not know the phone edits the event without clearing it', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const inn = mutation(trip.id, 'event', {
+      kind: 'lodging',
+      title: 'Inn',
+      phone: '+1 555 0100',
+    })
+    await pushApplied(client, owner, inn)
+
+    const edited = await pushApplied(
+      client,
+      owner,
+      mutation(
+        trip.id,
+        'event',
+        { title: 'Harbour Inn' },
+        { id: inn.id, changedAt: '2026-11-07T10:01:00.000Z' }
+      )
+    )
+    const cleared = await pushApplied(
+      client,
+      owner,
+      mutation(
+        trip.id,
+        'event',
+        { phone: null },
+        { id: inn.id, changedAt: '2026-11-07T10:02:00.000Z' }
+      )
+    )
+
+    assert.include(edited, { title: 'Harbour Inn', phone: '+1 555 0100' })
+    assert.isNull(cleared.phone)
+  })
+
+  test('a phone longer than any real one is refused on its field', async ({ client, assert }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+
+    const result = await pushOne(
+      client,
+      owner,
+      mutation(trip.id, 'event', { kind: 'lodging', title: 'Inn', phone: '5'.repeat(41) })
+    )
+
+    assert.equal(result.status, 'rejected')
+    assert.deepInclude(result.error, { code: 'E_VALIDATION_ERROR' })
+    assert.equal(result.error?.errors?.[0]?.field, 'phone')
+  })
+
   test('segments drive event start and end', async ({ client, assert }) => {
     const owner = await makeUser()
     const trip = await makeTrip(owner)

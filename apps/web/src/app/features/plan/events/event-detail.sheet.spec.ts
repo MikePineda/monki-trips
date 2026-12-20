@@ -22,6 +22,7 @@ const INN = placedEvent('2027-01-20T15:00', 'Asia/Bangkok', {
   title: 'Harbour Inn',
   endsLocal: '2027-01-22T11:00',
   address: '14 Quay Lane',
+  phone: '+1 555 0100',
   bookingCode: 'HBR7742',
   costMinor: 126_000,
   costCurrency: 'THB',
@@ -79,6 +80,12 @@ describe('EventDetailSheet', () => {
     expect(host.querySelector('[data-testid="events.detail.address"]')?.textContent).toContain(
       '14 Quay Lane'
     )
+    expect(host.querySelector('[data-testid="events.detail.phone"]')?.textContent).toContain(
+      '+1 555 0100'
+    )
+    expect(
+      host.querySelector('[data-testid="events.detail.phone.link"]')?.getAttribute('href')
+    ).toBe('tel:+15550100')
     expect(host.querySelector('[data-testid="events.detail.bookingCode"]')?.textContent).toContain(
       'HBR7742'
     )

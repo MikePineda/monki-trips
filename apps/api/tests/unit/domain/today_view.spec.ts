@@ -13,6 +13,7 @@ function event(overrides: Partial<TodayEvent> & Pick<TodayEvent, 'id' | 'kind'>)
     coversNight: null,
     leaveBufferMin: null,
     travelMin: null,
+    phone: null,
     ...overrides,
   }
 }
@@ -168,7 +169,13 @@ test.group('Today view', () => {
     const view = todayView({
       ...BASE,
       events: [
-        event({ id: 'hotel', kind: 'lodging', startsOn: '2027-01-21', endsOn: '2027-01-24' }),
+        event({
+          id: 'hotel',
+          kind: 'lodging',
+          startsOn: '2027-01-21',
+          endsOn: '2027-01-24',
+          phone: '+1 555 0100',
+        }),
       ],
       tasks: [
         { id: 'late', dueOn: '2027-01-20', done: false },
@@ -177,7 +184,12 @@ test.group('Today view', () => {
       ],
     })
 
-    assert.deepEqual(view.sleepingAt, { eventId: 'hotel', kind: 'lodging', title: 'hotel' })
+    assert.deepEqual(view.sleepingAt, {
+      eventId: 'hotel',
+      kind: 'lodging',
+      title: 'hotel',
+      phone: '+1 555 0100',
+    })
     assert.deepEqual(view.tasks, [
       { taskId: 'late', urgency: 'overdue' },
       { taskId: 'open', urgency: 'no_date' },

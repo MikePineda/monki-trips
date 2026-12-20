@@ -78,6 +78,8 @@ export const eventChanges = vine.compile(
     placeName: shortText.nullable().optional(),
     address: longText.nullable().optional(),
     addressLocal: longText.nullable().optional(),
+    // As people write it: country codes, separators and extensions are all fine.
+    phone: vine.string().trim().maxLength(40).nullable().optional(),
     lat: latField.nullable().optional(),
     lng: lngField.nullable().optional(),
     providerName: shortText.nullable().optional(),

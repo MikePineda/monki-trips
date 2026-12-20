@@ -105,6 +105,7 @@ export function withTripJsonDefaults(
       placeName: text(event.placeName),
       address: text(event.address),
       addressLocal: text(event.addressLocal),
+      phone: text(event.phone),
       lat: event.lat ?? null,
       lng: event.lng ?? null,
       providerName: text(event.providerName),

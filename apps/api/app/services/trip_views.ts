@@ -133,6 +133,7 @@ export class TripViews {
       ...nightEvent(event),
       leaveBufferMin: event.leaveBufferMin,
       travelMin: event.travelMin,
+      phone: event.phone,
     }))
     const stops = rows.stops.map((stop) => ({
       id: stop.id,

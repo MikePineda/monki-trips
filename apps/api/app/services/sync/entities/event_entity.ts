@@ -63,6 +63,7 @@ export const eventEntity: EntitySpec = {
     { field: 'placeName', column: 'place_name', type: 'text', writable: true },
     { field: 'address', column: 'address', type: 'text', writable: true },
     { field: 'addressLocal', column: 'address_local', type: 'text', writable: true },
+    { field: 'phone', column: 'phone', type: 'text', writable: true },
     { field: 'lat', column: 'lat', type: 'decimal', writable: true },
     { field: 'lng', column: 'lng', type: 'decimal', writable: true },
     { field: 'providerName', column: 'provider_name', type: 'text', writable: true },

@@ -295,7 +295,13 @@ interface DocumentLine {
                   }}
                 </span>
                 @if (tonightPhone(); as phone) {
-                  <a mk-text variant="label" tone="accent" [href]="phone.href">
+                  <a
+                    mk-text
+                    variant="label"
+                    tone="accent"
+                    [href]="phone.href"
+                    data-testid="today.tonight.phone"
+                  >
                     <mk-icon name="phone" [size]="16" />
                     {{ phone.text }}
                   </a>

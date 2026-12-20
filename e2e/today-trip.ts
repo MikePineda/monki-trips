@@ -93,6 +93,7 @@ export async function seedTodayTrip(
           endTz: 'Asia/Bangkok',
           address: '2 Beacon Road',
           addressLocal: 'Οδός Φάρου 2',
+          phone: '+1 555 0100',
         },
       },
     ])

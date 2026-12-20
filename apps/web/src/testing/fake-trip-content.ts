@@ -82,6 +82,7 @@ export function blankEvent(overrides: Partial<TripEventRow> = {}): TripEventRow 
     placeName: null,
     address: null,
     addressLocal: null,
+    phone: null,
     lat: null,
     lng: null,
     providerName: null,

@@ -13,6 +13,7 @@ export interface TodayStop {
 export interface TodayEvent extends NightEvent {
   leaveBufferMin: number | null
   travelMin: number | null
+  phone: string | null
 }
 
 export interface TodaySegment {
@@ -165,7 +166,9 @@ export function todayView(input: TodayViewInput): TripTodayView {
       : null,
     todayEventIds: [...todayEventIds],
     todayDocumentIds,
-    sleepingAt: tonight ? { eventId: tonight.id, kind: tonight.kind, title: tonight.title } : null,
+    sleepingAt: tonight
+      ? { eventId: tonight.id, kind: tonight.kind, title: tonight.title, phone: tonight.phone }
+      : null,
     leftTodayMinor: input.leftTodayMinor,
     tasks: input.tasks
       .filter((task) => !task.done)

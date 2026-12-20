@@ -98,6 +98,7 @@ describe('TodayPage', () => {
           title: 'Harbour Inn',
           address: '14 Quay Lane',
           addressLocal: 'Οδός Προκυμαίας 14',
+          phone: '+1 555 0100 ext. 12',
           endsLocal: '2027-01-23T11:00',
         })
       ),
@@ -173,6 +174,10 @@ describe('TodayPage', () => {
     expect(text('today.tonight.address')).toBe('14 Quay Lane')
     expect(text('today.tonight.addressLocal')).toBe('Οδός Προκυμαίας 14')
     expect(text('today.tonight.checkIn')).toBe('Check-in 15:00')
+    expect(text('today.tonight.phone')).toBe('+1 555 0100 ext. 12')
+    expect(host.querySelector('[data-testid="today.tonight.phone"]')?.getAttribute('href')).toBe(
+      'tel:+15550100'
+    )
     // (100 000 − 0) over the 4 days left = 25 000, minus today's queued 2 000.
     expect(text('today.money.hero')).toBe('$230.00')
     expect(text('today.money.pending')).toBe('Includes 1 expense waiting to sync')

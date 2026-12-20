@@ -39,6 +39,7 @@ test.group('Today', (group) => {
         startTz: 'Asia/Bangkok',
         endsLocal: '2027-01-24T11:00',
         endTz: 'Asia/Bangkok',
+        phone: '+1 555 0100',
       })
     )
     const temple = await pushApplied<{ id: string }>(
@@ -90,6 +91,7 @@ test.group('Today', (group) => {
       eventId: hotel.id,
       kind: 'lodging',
       title: 'Riverside Inn',
+      phone: '+1 555 0100',
     })
     assert.lengthOf(today.todayDocumentIds, 1)
     assert.deepEqual(

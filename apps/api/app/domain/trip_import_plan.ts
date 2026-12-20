@@ -149,6 +149,7 @@ export function planTripImport(input: TripImportPlanInput): TripImportPlanResult
       placeName: event.placeName,
       address: event.address,
       addressLocal: event.addressLocal,
+      phone: event.phone,
       lat: event.lat,
       lng: event.lng,
       providerName: event.providerName,
