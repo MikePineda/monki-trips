@@ -50,7 +50,8 @@
     "event": "Event",
     "noEvent": "No event",
     "save": "Save",
-    "delete": "Delete task"
+    "delete": "Delete task",
+    "deleteFailed": "The task was not deleted. Try again."
   },
   "titleKey": {
     "print_document": "Print {{title}}"

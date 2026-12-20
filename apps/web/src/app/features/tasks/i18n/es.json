@@ -50,7 +50,8 @@
     "event": "Evento",
     "noEvent": "Sin evento",
     "save": "Guardar",
-    "delete": "Eliminar tarea"
+    "delete": "Eliminar tarea",
+    "deleteFailed": "La tarea no se eliminó. Inténtalo de nuevo."
   },
   "titleKey": {
     "print_document": "Imprimir {{title}}"
