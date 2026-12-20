@@ -69,17 +69,22 @@ describe('StopSheet', () => {
         field('submit').click()
         await settle(fixture, 6)
       },
+      /** Submits and waits for the sheet to close, which it does once the change is stored. */
+      save: async () => {
+        field('submit').click()
+        await vi.waitFor(() => expect(closed).toBe(1))
+      },
       queued: async () => (await db.outbox.toArray()).map((row) => outboxMutation(row)?.changes),
     }
   }
 
   it('a new stop takes its coordinates, so the map and the weather can place it', async () => {
-    const { fill, submit, queued } = await render()
+    const { fill, save, queued } = await render()
 
     await fill('name', 'Port Vellmar')
     await fill('lat', '-10.25')
     await fill('lng', '120.75')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([
       expect.objectContaining({ name: 'Port Vellmar', lat: -10.25, lng: 120.75, position: 1 }),
@@ -89,14 +94,14 @@ describe('StopSheet', () => {
   })
 
   it('shows the stored pair, and clearing both sends nulls', async () => {
-    const { field, fill, submit, queued } = await render(
+    const { field, fill, save, queued } = await render(
       toStopRecord(blankStop({ lat: 10.25, lng: 0 }))
     )
     expect([field('lat').value, field('lng').value]).toEqual(['10.25', '0'])
 
     await fill('lat', '')
     await fill('lng', '')
-    await submit()
+    await save()
 
     expect(await queued()).toEqual([{ lat: null, lng: null }])
   })
