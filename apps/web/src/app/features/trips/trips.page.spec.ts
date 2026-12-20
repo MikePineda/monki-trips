@@ -1,4 +1,5 @@
 import { Dialog } from '@angular/cdk/dialog'
+import { signal } from '@angular/core'
 import { TestBed } from '@angular/core/testing'
 import { Router, provideRouter } from '@angular/router'
 import { TranslocoService } from '@jsverse/transloco'
@@ -12,6 +13,7 @@ import {
 } from '../../../testing/offline-testing'
 import { settle, typeInto } from '../../../testing/settle'
 import { ApiFailure } from '../../core/api/api-failure'
+import { fakeDeletedTrip } from '../../../testing/fake-deleted-trips-api'
 import { fakeTrip } from '../../../testing/fake-trips-api'
 import type { MonkiTripsDb } from '../../core/offline/db'
 import { OnlineStore } from '../../core/offline/online.store'
@@ -21,6 +23,7 @@ import { blankStop } from '../../../testing/fake-trip-content'
 import { expenseRecord } from '../../../testing/money-fixtures'
 import { MetaStore } from '../../core/offline/meta.store'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
+import { ToastService } from '../../shared/ui/toast/toast.service'
 import TripsPage from './trips.page'
 
 /** TEST_NOW is 2026-11-07: one trip on the road, one coming up, one we are back from. */
@@ -447,5 +450,127 @@ describe('TripsPage', () => {
 
     expect(fakes.trips.calls.filter((call) => call.startsWith('create'))).toEqual([])
     expect(sheet.querySelectorAll('[role="alert"]').length).toBeGreaterThan(0)
+  })
+
+  describe('recently deleted', () => {
+    const section = (host: HTMLElement) => host.querySelector('[data-testid="trips.deleted"]')
+
+    async function renderWithDeleted() {
+      const rendered = await render()
+      await vi.waitFor(() => {
+        rendered.fixture.detectChanges()
+        expect(section(rendered.host)).not.toBeNull()
+      })
+      return rendered
+    }
+
+    beforeEach(() => {
+      fakes.deletedTrips.trips = [fakeDeletedTrip()]
+    })
+
+    it('shows each trip with its dates and the day it goes for good, below the list', async () => {
+      const { fixture, host } = await renderWithDeleted()
+
+      const text = section(host)!.textContent!.replace(/\s+/g, ' ')
+      expect(text).toContain(SCOPE_CATALOGUES.history.en.deleted.title)
+      expect(text).toContain('Old harbour')
+      expect(text).toContain('3 – 9 Mar 2027')
+      expect(text).toContain('Deleted for good on 1 Dec 2026')
+      const empty = host.querySelector('[data-testid="trips.empty"]')!
+      expect(empty.compareDocumentPosition(section(host)!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+      const button = section(host)!.querySelector('[data-testid="trips.deleted.restore"]')!
+      expect(button.getAttribute('aria-label')).toBe('Restore Old harbour')
+
+      TestBed.inject(TranslocoService).setActiveLang('es')
+      fixture.detectChanges()
+      expect(section(host)!.textContent).toContain(SCOPE_CATALOGUES.history.es.deleted.title)
+    })
+
+    it('Restore brings the trip back to the list and says so', async () => {
+      fakes.deletedTrips.onRestore = (id) => {
+        fakes.trips.trips = [
+          { ...fakeTrip({ id, name: 'Old harbour' }), role: 'owner', memberCount: 1 },
+        ]
+      }
+      const { fixture, host } = await renderWithDeleted()
+
+      section(host)!.querySelector<HTMLElement>('[data-testid="trips.deleted.restore"]')!.click()
+
+      await vi.waitFor(() => {
+        fixture.detectChanges()
+        expect(host.querySelector('[data-testid="trips.item"]')?.textContent).toContain(
+          'Old harbour'
+        )
+        expect(
+          TestBed.inject(ToastService)
+            .toasts()
+            .map((toast) => toast.message)
+        ).toEqual(['Old harbour is back in your trips.'])
+      })
+      expect(section(host)).toBeNull()
+    })
+
+    it("a refused restore shows the API's message and keeps the trip", async () => {
+      const { fixture, host } = await renderWithDeleted()
+      fakes.deletedTrips.failWith = new ApiFailure({
+        kind: 'http',
+        status: 404,
+        code: 'E_ROW_GONE',
+        message: 'That trip is gone.',
+      })
+
+      section(host)!.querySelector<HTMLElement>('[data-testid="trips.deleted.restore"]')!.click()
+
+      await vi.waitFor(() => {
+        fixture.detectChanges()
+        expect(host.querySelector('[data-testid="trips.deleted.error"]')?.textContent?.trim()).toBe(
+          'That trip is gone.'
+        )
+      })
+      expect(section(host)!.textContent).toContain('Old harbour')
+      expect(TestBed.inject(ToastService).toasts()).toEqual([])
+    })
+
+    it('nothing shows without a deleted trip', async () => {
+      fakes.deletedTrips.trips = []
+      const { fixture, host } = await render()
+      await vi.waitFor(() => expect(fakes.deletedTrips.calls).toEqual(['list']))
+      await settle(fixture)
+
+      expect(section(host)).toBeNull()
+    })
+
+    it('offline the section is hidden and the server is not asked; it comes back with the connection', async () => {
+      const online = signal(true)
+      vi.spyOn(TestBed.inject(OnlineStore), 'online').mockImplementation(() => online())
+      await TestBed.inject(SessionStore).restore()
+      online.set(false)
+      const { fixture, host } = await render()
+      await settle(fixture)
+      expect(section(host)).toBeNull()
+      expect(fakes.deletedTrips.calls).toEqual([])
+
+      online.set(true)
+      await vi.waitFor(() => {
+        fixture.detectChanges()
+        expect(section(host)).not.toBeNull()
+      })
+
+      online.set(false)
+      await settle(fixture)
+      expect(section(host)).toBeNull()
+    })
+
+    it.each([
+      ['signed out', null],
+      ['with an unverified address', { ...FAKE_SESSION_USER, emailVerifiedAt: null }],
+    ])('%s, the server is not asked', async (_state, user) => {
+      fakes.session.user = user
+      const { fixture, host } = await render()
+      await settle(fixture)
+
+      expect(section(host)).toBeNull()
+      expect(fakes.deletedTrips.calls).toEqual([])
+    })
   })
 })

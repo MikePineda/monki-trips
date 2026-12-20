@@ -33,5 +33,12 @@
   "empty": {
     "pastTitle": "No stamps yet",
     "pastBody": "When a trip ends, its countries and cities land in the passport."
+  },
+  "deleted": {
+    "title": "Recently deleted",
+    "purgedOn": "Deleted for good on {{date}}",
+    "restore": "Restore",
+    "restoreTrip": "Restore {{trip}}",
+    "restored": "{{trip}} is back in your trips."
   }
 }

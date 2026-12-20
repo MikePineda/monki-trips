@@ -33,5 +33,12 @@
   "empty": {
     "pastTitle": "Aún no hay sellos",
     "pastBody": "Cuando termina un viaje, sus países y ciudades llegan al pasaporte."
+  },
+  "deleted": {
+    "title": "Borrados recientemente",
+    "purgedOn": "Se borra del todo el {{date}}",
+    "restore": "Recuperar",
+    "restoreTrip": "Recuperar {{trip}}",
+    "restored": "{{trip}} está de vuelta en tus viajes."
   }
 }
