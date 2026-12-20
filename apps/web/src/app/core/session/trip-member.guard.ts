@@ -1,11 +1,9 @@
-import { inject } from '@angular/core'
+import { Injector, inject } from '@angular/core'
 import { Router, type CanActivateFn } from '@angular/router'
 import { TRIPS_API } from '../api/trips-api'
 import { META_CURSOR, META_DEVICE_USER, MetaStore } from '../offline/meta.store'
-import { serverChangeTables } from '../offline/apply-server-change'
 import { OFFLINE_DB } from '../offline/offline-db'
 import { OnlineStore } from '../offline/online.store'
-import { OutboxStore } from '../offline/outbox.store'
 import { SessionStore } from './session.store'
 
 /** Where a trip the person is not a member of lands: "not found", never "forbidden". */
@@ -28,7 +26,7 @@ export const tripMemberGuard: CanActivateFn = async (route, state) => {
   const api = inject(TRIPS_API)
   const session = inject(SessionStore)
   const meta = inject(MetaStore)
-  const outbox = inject(OutboxStore)
+  const injector = inject(Injector)
   if (!tripId) {
     return router.createUrlTree(['/trips'])
   }
@@ -55,7 +53,12 @@ export const tripMemberGuard: CanActivateFn = async (route, state) => {
       return router.createUrlTree([TRIP_NOT_FOUND_URL])
     }
     // Only a first open needs it: kept out of the initial bundle.
-    const { cacheSnapshot } = await import('../offline/cache-snapshot')
+    const [{ cacheSnapshot }, { serverChangeTables }, { OutboxStore }] = await Promise.all([
+      import('../offline/cache-snapshot'),
+      import('../offline/apply-server-change'),
+      import('../offline/outbox.store'),
+    ])
+    const outbox = injector.get(OutboxStore)
     await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
       // A pull brought the trip meanwhile: its rows may be newer than the snapshot's.
       const pulled = (await db.meta.get(META_CURSOR))?.value !== cursor

@@ -6,6 +6,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
  * - domain/ is pure TypeScript: no Angular, no RxJS, nothing outside domain/
  *   except the pure packages in DOMAIN_PACKAGES;
  * - only core/api/ talks to Tuyau (@tuyau/core and the API registry);
+ * - the startup bundle holds no sync engine: what main.ts imports eagerly
+ *   never reaches the sync loop, the outbox, Dexie or uuid;
  * - colours are tokens: no hex literal anywhere but src/styles.css, the
  *   web manifest, the mascot artwork (its colours are its own) and the
  *   test-only alternative theme;
@@ -164,6 +166,35 @@ describe('architecture', () => {
       return own !== null && other !== null && other !== own
     })
     expect(bad).toEqual([])
+  })
+
+  it('the startup bundle never reaches the sync loop, the outbox, dexie or uuid', () => {
+    const EAGER = /(?:^|\n)\s*(?:import|export)\s+(?!type\s)[^'"`;]*?from\s+['"]([^'"]+)['"]/g
+    const eager = new Set<string>()
+    const packages = new Set<string>()
+    const visit = (path: string) => {
+      if (eager.has(path)) {
+        return
+      }
+      eager.add(path)
+      for (const [, specifier] of readFileSync(path, 'utf8').matchAll(EAGER)) {
+        if (specifier.startsWith('.')) {
+          visit(`${resolve(dirname(path), specifier)}.ts`)
+        } else {
+          packages.add(specifier)
+        }
+      }
+    }
+    visit(join(webRoot, 'src/main.ts'))
+    const files = [...eager].map((path) => relative(appRoot, path).split(sep).join('/'))
+
+    expect(files).toContain('core/session/session.store.ts')
+    expect(packages).toContain('@angular/router')
+    for (const lazy of ['sync.service', 'outbox.store', 'db']) {
+      expect(files).not.toContain(`core/offline/${lazy}.ts`)
+    }
+    expect(packages).not.toContain('dexie')
+    expect(packages).not.toContain('uuid')
   })
 
   it('only core/offline imports dexie', () => {

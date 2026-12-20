@@ -13,7 +13,7 @@ import { FakeDocumentsApi } from './fake-documents-api'
 import { FakeDeviceStorage } from './fake-device-storage'
 import { SHARE_INBOX, type ShareInbox } from '../app/core/offline/share-inbox'
 import { FakeShareInbox } from './fake-share-inbox'
-import { SYNC_NOTIFIER, type SyncNotifier } from '../app/core/offline/sync.service'
+import { SYNC_NOTIFIER, type SyncNotifier } from '../app/core/offline/sync-notifier'
 
 /** The instant specs run at unless they move the clock. */
 export const TEST_NOW = '2026-11-07T12:00:00.000Z'

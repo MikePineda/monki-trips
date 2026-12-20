@@ -198,6 +198,12 @@ export class OutboxStore {
     }))
   }
 
+  /** Pending entries that wait out a backoff may go now: a new session started. */
+  async forgetBackoff(): Promise<void> {
+    const db = await this.database
+    await db.outbox.where('state').equals('pending').modify({ nextAttemptAt: null })
+  }
+
   /**
    * User action on a failed entry: send it again now, attempts start over.
    * The "Pending" sheet goes through `FailedChangesService`, which also

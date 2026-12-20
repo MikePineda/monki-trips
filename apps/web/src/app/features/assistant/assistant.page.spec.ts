@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing'
 import { provideRouter } from '@angular/router'
 import { apiFakes, provideApiTesting, type ApiFakes } from '../../../testing/api-testing'
 import { aiAction, aiConversation, aiConversationDetail } from '../../../testing/fake-assistant-api'
+import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import { i18nTesting } from '../../../testing/i18n-testing'
 import {
@@ -150,6 +151,7 @@ describe('AssistantPage', () => {
 
   it('accept pulls and marks the proposal accepted', async () => {
     setup()
+    await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
     scriptProposal()
     const page = await render('conv-1')
     await page.until(() => expect(page.all('assistant.proposal')).toHaveLength(1))

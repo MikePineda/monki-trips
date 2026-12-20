@@ -7,6 +7,8 @@ import {
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
 import { IllegalOutboxTransition } from '../../domain/outbox-transition'
+import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
+import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
 import { OutboxStore, rowKey } from './outbox.store'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
@@ -36,6 +38,7 @@ describe('OutboxStore', () => {
   describe('with the sync service', () => {
     it('queued mutation is sent once when back online', async () => {
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
       const sync = TestBed.inject(SyncService)
       sync.start()
       window.dispatchEvent(new Event('offline'))

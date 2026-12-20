@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { TestBed } from '@angular/core/testing'
+import { FAKE_SESSION_USER } from '../../../testing/fake-session-api'
 import { FakeSyncApi } from '../../../testing/fake-sync-api'
 import {
   DEMO_TRIP_ID,
@@ -13,6 +14,7 @@ import {
   provideOfflineTesting,
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
+import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
 import { toEventRecord } from './event-record'
 import { toSegmentRecord } from './segment-record'
@@ -24,13 +26,14 @@ describe('TripContentStore', () => {
   let api: FakeSyncApi
   let store: TripContentStore
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     db = freshOfflineDb()
     clock = new TestClock()
     api = new FakeSyncApi()
     TestBed.configureTestingModule({ providers: provideOfflineTesting({ db, clock, api }) })
     store = TestBed.inject(TripContentStore)
+    await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
   })
 
   afterEach(async () => {

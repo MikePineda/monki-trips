@@ -1,5 +1,8 @@
 import 'fake-indexeddb/auto'
+import { Component } from '@angular/core'
 import { TestBed } from '@angular/core/testing'
+import { provideRouter } from '@angular/router'
+import { FAKE_SESSION_USER, FakeSessionApi } from '../../../testing/fake-session-api'
 import {
   RecordingSyncNotifier,
   TestClock,
@@ -7,8 +10,17 @@ import {
   provideOfflineTesting,
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
+import { ApiFailure } from '../api/api-failure'
+import { SESSION_API } from '../session/session-api'
+import { SessionStore } from '../session/session.store'
 import type { MonkiTripsDb } from './db'
-import { META_CURSOR, META_LAST_PULL_AT, META_SYNCED_ENTITIES, MetaStore } from './meta.store'
+import {
+  META_CURSOR,
+  META_LAST_PULL_AT,
+  META_SESSION,
+  META_SYNCED_ENTITIES,
+  MetaStore,
+} from './meta.store'
 import { syncedEntitiesKey } from './entity-tables'
 import { OutboxStore } from './outbox.store'
 import type { EmergencyRecord, ExpenseRecord, TaskRecord } from './records'
@@ -67,7 +79,7 @@ describe('SyncService', () => {
   let outbox: OutboxStore
   let meta: MetaStore
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
     db = freshOfflineDb()
     clock = new TestClock()
@@ -79,6 +91,7 @@ describe('SyncService', () => {
     sync = TestBed.inject(SyncService)
     outbox = TestBed.inject(OutboxStore)
     meta = TestBed.inject(MetaStore)
+    await TestBed.inject(SessionStore).setUser(FAKE_SESSION_USER)
   })
 
   afterEach(async () => {
@@ -963,5 +976,219 @@ describe('SyncService', () => {
         expect(await db.outbox.count(), `${turns} microtasks in`).toBe(0)
       }
     })
+  })
+})
+
+@Component({ template: '' })
+class LoginPage {}
+
+describe('SyncService and the session', () => {
+  const TOGGLE = { tripId: 't1', kind: 'task.toggle', payload: {} }
+  const UNAUTHORIZED = new ApiFailure({ kind: 'http', status: 401, message: 'Unauthorized' })
+
+  let db: MonkiTripsDb
+  let api: FakeSyncApi
+  let server: FakeSessionApi
+  let sync: SyncService
+  let outbox: OutboxStore
+  let session: SessionStore
+
+  beforeEach(() => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    db = freshOfflineDb()
+    api = new FakeSyncApi()
+    server = new FakeSessionApi()
+    server.loginAs = FAKE_SESSION_USER
+    TestBed.configureTestingModule({
+      providers: [
+        ...provideOfflineTesting({ db, api }),
+        { provide: SESSION_API, useValue: server },
+        provideRouter([{ path: 'login', component: LoginPage }]),
+      ],
+    })
+    sync = TestBed.inject(SyncService)
+    outbox = TestBed.inject(OutboxStore)
+    session = TestBed.inject(SessionStore)
+  })
+
+  afterEach(async () => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    await resetOfflineTesting(db)
+  })
+
+  function signIn() {
+    return session.login({ email: FAKE_SESSION_USER.email, password: 'synthetic' })
+  }
+
+  function goOffline() {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+  }
+
+  function goOnline() {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+  }
+
+  async function idle() {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(sync.syncing()).toBe(false))
+  }
+
+  /** Everything that makes a running app sync. */
+  async function pullEveryTrigger() {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    goOffline()
+    TestBed.tick()
+    goOnline()
+    TestBed.tick()
+    vi.advanceTimersByTime(5 * 60 * 1000)
+    sync.requestSync()
+    sync.requestPush()
+    await idle()
+  }
+
+  it('before the session is known no trigger reaches the server', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await outbox.enqueue(TOGGLE)
+    sync.start()
+
+    await pullEveryTrigger()
+
+    expect(api.calls).toEqual([])
+    expect(await db.outbox.count()).toBe(1)
+  })
+
+  it('signed out, no trigger reaches the server and nothing leaves the outbox', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    server.user = null
+    await session.restore()
+    expect(session.state()).toBe('anonymous')
+    await outbox.enqueue(TOGGLE)
+    sync.start()
+
+    await pullEveryTrigger()
+    await sync.push()
+    await expect(sync.pull()).rejects.toThrow('Nobody is signed in')
+
+    expect(api.calls).toEqual([])
+    expect(await db.outbox.toArray()).toMatchObject([{ state: 'pending', attempts: 0 }])
+  })
+
+  it('signing in pulls, and sends what waited', async () => {
+    server.user = null
+    await session.restore()
+    sync.start()
+    const queued = await outbox.enqueue(TOGGLE)
+    await idle()
+    expect(api.calls).toEqual([])
+
+    await signIn()
+
+    await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
+    expect(api.calls[0]).toEqual({ kind: 'pull', cursor: null })
+    expect(api.pushedIds()).toEqual([queued.id])
+  })
+
+  it('a change of the profile is not a sign-in: nothing syncs again', async () => {
+    await signIn()
+    sync.start()
+    await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+    await idle()
+
+    await session.setUser({ ...FAKE_SESSION_USER, displayName: 'Renamed' })
+    TestBed.tick()
+    await idle()
+
+    expect(api.calls).toHaveLength(1)
+  })
+
+  it('signing out stops every trigger', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    await signIn()
+    sync.start()
+    await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+    await idle()
+
+    await session.signOut()
+    await pullEveryTrigger()
+
+    expect(api.calls).toHaveLength(1)
+  })
+
+  it('a session that expires half way stops the outbox; the same account sends the rest', async () => {
+    await signIn()
+    const first = await outbox.enqueue(TOGGLE)
+    const second = await outbox.enqueue(TOGGLE)
+    const push = api.push.bind(api)
+    vi.spyOn(api, 'push').mockImplementationOnce(async (mutations) => {
+      const answer = await push(mutations)
+      await session.expire('/trips')
+      return answer
+    })
+    sync.start()
+    await vi.waitFor(() => expect(session.state()).toBe('anonymous'))
+    await idle()
+
+    expect(api.pushedIds()).toEqual([first.id])
+    expect(await db.outbox.toArray()).toMatchObject([{ id: second.id, state: 'pending' }])
+
+    await signIn()
+
+    await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
+    expect(api.pushedIds()).toEqual([first.id, second.id])
+  })
+
+  it('a change the expired session could not send goes at the next sign-in, without a backoff', async () => {
+    await signIn()
+    sync.start()
+    await vi.waitFor(() => expect(api.calls).toHaveLength(1))
+    await idle()
+    const queued = await outbox.enqueue(TOGGLE)
+    api.failNextPushWith(UNAUTHORIZED)
+    await sync.push()
+    expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending' })
+    await session.expire('/trips')
+    TestBed.tick()
+
+    await signIn()
+
+    await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
+    expect(api.pushedIds()).toEqual([queued.id, queued.id])
+  })
+
+  it('offline with a cached session a change waits, and leaves when the network returns', async () => {
+    await TestBed.inject(MetaStore).set(META_SESSION, FAKE_SESSION_USER)
+    goOffline()
+    await session.restore()
+    sync.start()
+    const queued = await outbox.enqueue(TOGGLE)
+    sync.requestPush()
+    await idle()
+    expect(session.signedIn()).toBe(true)
+    expect(api.calls).toEqual([])
+
+    goOnline()
+
+    await vi.waitFor(async () => expect(await db.outbox.count()).toBe(0))
+    expect(api.pushedIds()).toEqual([queued.id])
+  })
+
+  it('a pull answered after the sign-out writes nothing on the device', async () => {
+    await signIn()
+    api.queuePullChanges({ table: 'tasks', row: TASK })
+    const pull = api.pull.bind(api)
+    vi.spyOn(api, 'pull').mockImplementationOnce(async (cursor) => {
+      const answer = await pull(cursor)
+      await session.signOut()
+      return answer
+    })
+
+    await sync.pull()
+
+    expect(await db.tasks.count()).toBe(0)
+    expect(await db.meta.count()).toBe(0)
   })
 })
