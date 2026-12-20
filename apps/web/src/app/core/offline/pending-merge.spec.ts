@@ -1,4 +1,5 @@
 import { blankEvent } from '../../../testing/fake-trip-content'
+import { expenseRecord } from '../../../testing/money-fixtures'
 import { toEventRecord } from './event-record'
 import type { EmergencyRecord, TaskRecord, TripRecord } from './records'
 import { mergePendingRow } from './pending-merge'
@@ -110,6 +111,44 @@ describe('mergePendingRow', () => {
     const server = { ...local, content: { notes: 'server notes' } }
 
     expect(mergePendingRow('emergency', local, server, new Set(['notes'])).content).toEqual({})
+  })
+
+  describe('a derived value of an expense', () => {
+    const server = expenseRecord({
+      id: 'x1',
+      amountMinor: 3500,
+      currency: 'THB',
+      fxRate: '0.026',
+      fxSource: 'frankfurter',
+      fxRateDate: '2027-01-16',
+      baseAmountMinor: 91,
+    })
+    const noRate = { fxRate: null, fxSource: null, fxRateDate: null, baseAmountMinor: null }
+    const fields = new Set(['amountMinor', 'fxRate', 'fxSource', 'fxRateDate'])
+
+    it("is the server's when what it derives from is the server's too, the rate it attached included", () => {
+      expect(mergePendingRow('expenses', { ...server, ...noRate }, server, fields)).toEqual({
+        ...server,
+        syncState: 'pending',
+      })
+    })
+
+    it("stays the device's while the amount is another one", () => {
+      const local = { ...server, ...noRate, amountMinor: 4000 }
+
+      expect(mergePendingRow('expenses', local, server, fields)).toEqual({
+        ...local,
+        syncState: 'pending',
+      })
+    })
+
+    it('a typed rate cleared on the device is a change, not an answer waiting', () => {
+      const typed = { ...server, fxSource: 'manual' as const }
+
+      expect(mergePendingRow('expenses', { ...server, ...noRate }, typed, fields)).toMatchObject(
+        noRate
+      )
+    })
   })
 
   it('a kept local time brings the day the device derived from it', () => {

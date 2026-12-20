@@ -352,6 +352,7 @@ describe('RealSyncApi', () => {
     expect(body.mutations).toHaveLength(5)
     expect(body.mutations[0]).toEqual({ mutationId: 'm1', tripId: 't1', ...UPSERT })
     expect(result.accepted).toEqual(['m1', 'm2'])
+    expect(result.duplicates).toEqual(['m2'])
     expect(result.conflicts).toEqual([
       {
         id: 'm3',
@@ -366,6 +367,21 @@ describe('RealSyncApi', () => {
       ])
     )
     expect(result.rejected).toHaveLength(2)
+  })
+
+  it("a new row the server already has under another id gives way to the server's", async () => {
+    const { loader } = clientWith({
+      push: () => ({
+        results: [{ mutationId: 'm1', status: 'duplicate', row: { ...TASK_ROW, id: 'theirs' } }],
+      }),
+    })
+
+    const result = await new RealSyncApi(loader).push([entry('m1', UPSERT)])
+
+    expect(result.accepted).toEqual([])
+    expect(result.conflicts).toEqual([
+      { id: 'm1', serverRow: { table: 'tasks', row: { id: 'k1' }, deleted: true } },
+    ])
   })
 
   it('a refused mutation says what is wrong with each field, not only that some are', async () => {

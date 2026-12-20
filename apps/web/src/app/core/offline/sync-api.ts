@@ -16,6 +16,12 @@ export interface SyncPullResult {
 export interface SyncPushResult {
   /** Mutation ids the server applied (or had already applied). */
   accepted: string[]
+  /**
+   * The accepted ones an earlier delivery had already applied: its answer
+   * was lost, so the device may have pulled past the server's row while the
+   * change still hid it, and has to read everything again.
+   */
+  duplicates?: string[]
   /** 4xx semantics: the server refuses the mutation and says why. */
   rejected: { id: string; message: string }[]
   /** The server's row wins; the client applies it and drops the mutation. */

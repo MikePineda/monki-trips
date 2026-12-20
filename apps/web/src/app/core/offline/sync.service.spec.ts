@@ -824,6 +824,79 @@ describe('SyncService', () => {
       expect(row?.syncState).toBeUndefined()
     })
 
+    it('a pulled expense keeps the base amount of the server when its own amount did not change', async () => {
+      const server = expenseRecord({
+        id: 'x1',
+        tripId: 't1',
+        amountMinor: 3500,
+        currency: 'THB',
+        fxRate: '0.026',
+        fxSource: 'frankfurter',
+        fxRateDate: EXPENSE.spentOn,
+        baseAmountMinor: 91,
+      })
+      const changes = { amountMinor: 3500, fxRate: null, fxSource: null, fxRateDate: null }
+      await db.expenses.put({ ...server, ...changes, baseAmountMinor: null, syncState: 'pending' })
+      await outbox.enqueueMutation(db, 't1', {
+        entity: 'expense',
+        op: 'upsert',
+        id: 'x1',
+        changes,
+        changedAt: clock.now,
+      })
+      api.queuePullChanges({ table: 'expenses', row: server })
+
+      await sync.pull()
+
+      expect(await db.expenses.get('x1')).toEqual({ ...server, syncState: 'pending' })
+    })
+
+    it("a change whose first answer was lost ends on the server's current row, a newer edit included", async () => {
+      const current = { ...TASK, title: 'Newer, theirs' }
+      await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'pending' })
+      const queued = await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
+      // The pull before the resend cannot show theirs (the change still counts as on its way)...
+      api.queuePullChanges({ table: 'tasks', row: current })
+      await sync.pull()
+      expect((await db.tasks.get('k1'))?.title).toBe('Mine')
+      // ...and moved the cursor past it: only a pull from scratch brings that row again.
+      api.duplicateNext(queued.id)
+      api.queuePullChanges({ table: 'tasks', row: current })
+
+      await sync.push()
+
+      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: null })
+      expect(await db.tasks.get('k1')).toEqual(current)
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('a lost answer is made up for by the next pull when the closing one fails', async () => {
+      await meta.set(META_CURSOR, 'fake-0')
+      await meta.set(META_SYNCED_ENTITIES, syncedEntitiesKey())
+      const queued = await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
+      api.duplicateNext(queued.id)
+      api.failNextPullWith(new TypeError('Failed to fetch'))
+      await sync.push()
+
+      await sync.pull()
+
+      expect(api.calls.at(-1)).toEqual({ kind: 'pull', cursor: null })
+    })
+
+    it('a pull in flight while an answer is made up for does not move the cursor past it', async () => {
+      await meta.set(META_CURSOR, 'fake-0')
+      await meta.set(META_SYNCED_ENTITIES, syncedEntitiesKey())
+      const pull = api.pull.bind(api)
+      vi.spyOn(api, 'pull').mockImplementationOnce(async (cursor) => {
+        await db.meta.delete(META_CURSOR)
+        return pull(cursor)
+      })
+
+      await sync.pull()
+
+      expect(await meta.get(META_CURSOR)).toBeUndefined()
+    })
+
     it('a refused split stays on the device with its expense until the person decides', async () => {
       const mine = { id: 's-mine', travellerId: 'v3', shareMinor: 1250 }
       const rest = { tripId: 't1', expenseId: 'x1', updatedAt: clock.now }
