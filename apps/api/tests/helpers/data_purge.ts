@@ -2,7 +2,7 @@ import app from '@adonisjs/core/services/app'
 import { Logger } from '@adonisjs/core/logger'
 import drive from '@adonisjs/drive/services/main'
 import { Clock } from '#services/clock'
-import { DocumentFiles } from '#services/purge/document_files'
+import { DocumentFiles } from '#services/document_files'
 import { PURGE_LIMITS, PurgeRun, type PurgeLimits } from '#services/purge/purge_run'
 import { PurgeSwitch, type PurgeMode } from '#services/purge/purge_switch'
 import { DataPurgeJob } from '#services/scheduler/data_purge_job'
@@ -19,18 +19,35 @@ class FixedSwitch extends PurgeSwitch {
   }
 }
 
-/** The private store with a hook before each deletion: throw in it and the storage "fails". */
+/**
+ * The private store as it misbehaves in real life. A throw in `beforeDelete`
+ * is a storage that refuses; a throw in `afterDelete` is one that deletes
+ * and whose answer never arrives (the call timed out); with `dieAfter` the
+ * process "dies" once that many files are gone: nothing after it runs.
+ */
 class HookedFiles extends DocumentFiles {
   constructor(
     logger: Logger,
-    private readonly beforeDelete: (key: string) => Promise<void> | void
+    private readonly options: PurgeOptions,
+    private readonly death: { gone: number; happened: () => void }
   ) {
     super(logger)
   }
 
+  override async remove(key: string): Promise<boolean> {
+    const removed = await super.remove(key)
+    this.death.gone += 1
+    if (this.death.gone === this.options.dieAfter) {
+      this.death.happened()
+      await new Promise<never>(() => {})
+    }
+    return removed
+  }
+
   protected override async delete(key: string): Promise<void> {
-    await this.beforeDelete(key)
+    await this.options.beforeFileDelete?.(key)
     await drive.use().delete(key)
+    await this.options.afterFileDelete?.(key)
   }
 }
 
@@ -39,6 +56,9 @@ export interface PurgeOptions {
   mode?: PurgeMode | null
   limits?: Partial<PurgeLimits>
   beforeFileDelete?: (key: string) => Promise<void> | void
+  afterFileDelete?: (key: string) => Promise<void> | void
+  /** The process dies after this many files: the run never goes on. */
+  dieAfter?: number
 }
 
 /** Runs a job made by the container with the given switch, storage and a recording logger. */
@@ -46,15 +66,15 @@ async function withPurgeBindings(
   options: PurgeOptions,
   work: () => Promise<void>
 ): Promise<RecordedLogs> {
-  const { mode = 'on', beforeFileDelete } = options
+  const { mode = 'on' } = options
   const logs = new RecordedLogs()
   app.container.swap(Logger, () => logs.logger)
   if (mode !== null) app.container.swap(PurgeSwitch, () => new FixedSwitch(mode))
-  if (beforeFileDelete) {
-    app.container.swap(DocumentFiles, () => new HookedFiles(logs.logger, beforeFileDelete))
-  }
+  const died = Promise.withResolvers<void>()
+  const death = { gone: 0, happened: died.resolve }
+  app.container.swap(DocumentFiles, () => new HookedFiles(logs.logger, options, death))
   try {
-    await work()
+    await Promise.race([work(), died.promise])
     return logs
   } finally {
     app.container.restoreAll([Logger, PurgeSwitch, DocumentFiles])

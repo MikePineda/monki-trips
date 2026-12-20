@@ -3,30 +3,53 @@ import { Logger } from '@adonisjs/core/logger'
 import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import User from '#models/user'
-import { soleOwnedSharedTrips, soloTrips } from '#domain/account_deletion'
+import { groupDueAccounts, type AccountGroup } from '#domain/account_groups'
 import { isAccountDue } from '#domain/data_retention'
 import { purgeFailure } from '#services/purge/purge_failure'
+import type { PurgePlan } from '#services/purge/purge_plan'
 import type { PurgeRun } from '#services/purge/purge_run'
 import { TripPurge } from '#services/purge/trip_purge'
 import { TripMembership } from '#services/trip_membership'
 
-export interface AccountPurgeResult {
+export interface AccountPurgeCounts {
   accounts: number
   /** Trips only the purged accounts used. */
   soloTrips: number
+  /** Files of those trips. */
+  files: number
   /** Due accounts left alone because they own a trip other people use. */
   blocked: number
-  failed: number
 }
 
-type Step = 'trip purged' | 'account purged' | 'kept' | 'blocked' | 'failed'
+export interface AccountPurgeResult extends AccountPurgeCounts {
+  /** Accounts that stay claimed because a file of theirs could not be deleted. */
+  failed: number
+  /** Accounts that stay claimed because a trip of theirs waits for the next run. */
+  unfinished: number
+}
+
+/** The address a claimed account holds until its row goes: `.invalid` never receives mail. */
+function releasedAddress(userId: string): string {
+  return `${userId}@purged.invalid`
+}
 
 /**
- * Deletes accounts past their grace period, one small transaction at a
- * time: first each trip nobody else uses, the account last. Every step
- * locks the account and asks all the questions again, so a deletion
- * cancelled half-way stops there. Trips with other members are never
- * touched; an account that is the only owner of one is left as it is.
+ * Deletes accounts past their grace period the way `TripPurge` deletes
+ * trips: claim, files, rows.
+ *
+ * The claim locks the accounts, their trips and their memberships, asks all
+ * the questions again and, in one transaction, claims the trips nobody else
+ * uses, tombstones every membership (the devices of the others learn that
+ * the person left) and makes the account one that does not exist: its
+ * sessions end, its links stop working and its address is free again. Then
+ * the solo trips go, files before rows, and the account last. Trips with
+ * other members are never touched; an account that owns one is left as it
+ * is.
+ *
+ * The previous version of the app runs beside this one during an update and
+ * does not know `purge_started_at`. It finds no session, no link and no
+ * address for a claimed account, so nobody can cancel the deletion there
+ * either.
  */
 @inject()
 export class AccountPurge {
@@ -36,89 +59,141 @@ export class AccountPurge {
     private readonly logger: Logger
   ) {}
 
-  /** What `purge` would do to every account due at `now`, without doing it. */
-  async count(now: Date): Promise<Omit<AccountPurgeResult, 'failed'>> {
-    const result = { accounts: 0, soloTrips: 0, blocked: 0 }
-    // The trip rule runs first: its trips no longer count here.
-    const dueTrips = new Set(await this.trips.dueIds(now))
-    for (const id of await this.dueIds(now)) {
-      const memberships = await this.memberships.ownershipOf(id)
-      const owned = memberships.filter((membership) => !dueTrips.has(membership.tripId))
-      if (soleOwnedSharedTrips(owned).length > 0) {
-        result.blocked += 1
-        continue
+  /** What `purge` would do, without doing it. */
+  async count({ groups, blocked }: PurgePlan): Promise<AccountPurgeCounts> {
+    const solo = await this.trips.count(groups.flatMap((group) => group.soloTrips))
+    return {
+      accounts: groups.reduce((total, group) => total + group.accounts.length, 0),
+      soloTrips: solo.trips,
+      files: solo.files,
+      blocked: blocked.length,
+    }
+  }
+
+  /** Blocked accounts are counted and cost nothing: the cap is for the ones that go. */
+  async purge({ groups, blocked }: PurgePlan, run: PurgeRun): Promise<AccountPurgeResult> {
+    const result: AccountPurgeResult = {
+      accounts: 0,
+      soloTrips: 0,
+      files: 0,
+      blocked: blocked.length,
+      failed: 0,
+      unfinished: 0,
+    }
+    let started = 0
+    for (const group of groups) {
+      if (run.outOfTime || started >= run.limits.itemsPerRun) break
+      started += group.accounts.length
+      try {
+        await this.purgeGroup(group, run, result)
+      } catch (error) {
+        result.failed += group.accounts.length
+        this.logger.error({ failure: purgeFailure(error) }, 'an account could not be purged')
       }
-      result.accounts += 1
-      result.soloTrips += soloTrips(owned).length
     }
     return result
   }
 
-  async purge(run: PurgeRun): Promise<AccountPurgeResult> {
-    const result: AccountPurgeResult = { accounts: 0, soloTrips: 0, blocked: 0, failed: 0 }
-    for (const id of await this.dueIds(run.now, run.limits.itemsPerRun)) {
-      let step: Step = 'trip purged'
-      while (step === 'trip purged' && !run.outOfTime) {
-        step = await this.tryStep(id, run.now)
-        if (step === 'trip purged') result.soloTrips += 1
-        if (step === 'account purged') result.accounts += 1
-        if (step === 'blocked') result.blocked += 1
-        if (step === 'failed') result.failed += 1
-      }
+  private async purgeGroup(
+    group: AccountGroup,
+    run: PurgeRun,
+    result: AccountPurgeResult
+  ): Promise<void> {
+    const soloTrips = await db.transaction((trx) => this.claim(trx, group.accounts, run.now))
+    if (!soloTrips) return
+    let storageFailed = false
+    for (const tripId of soloTrips) {
+      const { outcome, files } = await this.trips.finish(tripId, run)
+      result.files += files
+      if (outcome === 'purged') result.soloTrips += 1
+      if (outcome === 'failed') storageFailed = true
     }
-    return result
-  }
-
-  private async dueIds(now: Date, limit?: number): Promise<string[]> {
-    const query = db
-      .from('users')
-      .where('deletion_scheduled_at', '<=', now)
-      .orderBy('deletion_scheduled_at')
-      .orderBy('id')
-      .select('id')
-    if (limit !== undefined) query.limit(limit)
-    return ((await query) as { id: string }[]).map((row) => row.id)
-  }
-
-  private async tryStep(userId: string, now: Date): Promise<Step> {
-    try {
-      return await db.transaction((trx) => this.step(trx, userId, now))
-    } catch (error) {
-      this.logger.error({ failure: purgeFailure(error) }, 'an account could not be purged')
-      return 'failed'
+    for (const id of group.accounts) {
+      if (await db.transaction((trx) => this.deleteRow(trx, id))) result.accounts += 1
+      else if (storageFailed) result.failed += 1
+      else result.unfinished += 1
     }
   }
 
-  /** Deletes one solo trip of the account or, when none is left, the account. */
-  private async step(trx: TransactionClientContract, userId: string, now: Date): Promise<Step> {
-    const user = await User.query({ client: trx }).where('id', userId).forUpdate().first()
-    if (!user) return 'kept'
-    const deletionScheduledAt = user.deletionScheduledAt?.toJSDate() ?? null
-    if (!isAccountDue({ deletionScheduledAt }, now)) return 'kept'
-
-    const owned = await this.memberships.ownershipOf(userId, trx)
-    if (soleOwnedSharedTrips(owned).length > 0) return 'blocked'
-    const [tripId] = soloTrips(owned)
-    if (tripId) return this.purgeSoloTrip(trx, userId, tripId, now)
-
-    // Locked, a membership cannot turn into an ownership between this check and the delete.
-    await trx.from('trip_members').where('user_id', userId).orderBy('id').forUpdate().select('id')
-    const left = await this.memberships.ownershipOf(userId, trx)
-    if (left.some((membership) => membership.role === 'owner')) return 'kept'
-    await trx.from('users').where('id', userId).delete()
-    return 'account purged'
-  }
-
-  private async purgeSoloTrip(
+  /**
+   * Claims the accounts together and answers the trips that go with them,
+   * or null (and changes nothing) when one of them is no longer due or owns
+   * a trip somebody else uses by now. Claiming again changes nothing.
+   */
+  private async claim(
     trx: TransactionClientContract,
-    userId: string,
-    tripId: string,
+    accountIds: string[],
     now: Date
-  ): Promise<Step> {
-    // With the trip locked nobody can join it: ask once more whether it is still a solo trip.
-    await trx.from('trips').where('id', tripId).forUpdate().select('id')
-    const owned = await this.memberships.ownershipOf(userId, trx)
-    if (!soloTrips(owned).includes(tripId)) return 'kept'
-    return (await this.trips.purgeLocked(trx, tripId, now)) ? 'trip purged' : 'failed'
+  ): Promise<string[] | null> {
+    const users = await User.query({ client: trx })
+      .whereIn('id', accountIds)
+      .orderBy('id')
+      .forUpdate()
+    const allDue =
+      users.length === accountIds.length &&
+      users.every((user) =>
+        isAccountDue(
+          {
+            deletionScheduledAt: user.deletionScheduledAt?.toJSDate() ?? null,
+            purgeStartedAt: user.purgeStartedAt?.toJSDate() ?? null,
+          },
+          now
+        )
+      )
+    if (!allDue) return null
+
+    // In this order: a locked account joins no trip, and nobody joins a locked trip.
+    const owned = await this.memberships.ownedTripsOf(accountIds, trx)
+    const tripIds = owned.map(({ tripId }) => tripId)
+    await trx.from('trips').whereIn('id', tripIds).orderBy('id').forUpdate().select('id')
+    await trx
+      .from('trip_members')
+      .whereIn('user_id', accountIds)
+      .whereNull('deleted_at')
+      .orderBy('id')
+      .forUpdate()
+      .select('id')
+    const fresh = await this.memberships.ownedTripsOf(accountIds, trx)
+    const { groups, blocked } = groupDueAccounts(
+      accountIds.map((id) => ({ id, owned: fresh.filter(({ userId }) => userId === id) }))
+    )
+    if (blocked.length > 0) return null
+
+    const soloTrips = groups.flatMap((group) => group.soloTrips)
+    await this.trips.claim(trx, soloTrips, now)
+    await trx
+      .from('trip_members')
+      .whereIn('user_id', accountIds)
+      .whereNull('deleted_at')
+      .update({ deleted_at: now })
+    await trx.from('user_tokens').whereIn('user_id', accountIds).delete()
+    await trx.from('push_subscriptions').whereIn('user_id', accountIds).delete()
+    for (const user of users) {
+      if (user.purgeStartedAt) continue
+      await trx
+        .from('users')
+        .where('id', user.id)
+        .update({
+          purge_started_at: now,
+          session_version: user.sessionVersion + 1,
+          email: releasedAddress(user.id),
+        })
+    }
+    return soloTrips
+  }
+
+  /** The account goes last: false while a trip it owned is still claimed. */
+  private async deleteRow(trx: TransactionClientContract, userId: string): Promise<boolean> {
+    const waiting = await trx
+      .from('trip_members')
+      .join('trips', 'trips.id', 'trip_members.trip_id')
+      .where('trip_members.user_id', userId)
+      .where('trip_members.role', 'owner')
+      .whereNotNull('trips.purge_started_at')
+      .select('trips.id')
+      .first()
+    if (waiting) return false
+    await trx.from('users').where('id', userId).whereNotNull('purge_started_at').delete()
+    return true
   }
 }

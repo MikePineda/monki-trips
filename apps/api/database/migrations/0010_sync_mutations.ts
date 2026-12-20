@@ -2,7 +2,8 @@ import { BaseSchema } from '@adonisjs/lucid/schema'
 
 /**
  * Idempotency log of `POST /sync/push`: `id` is the client's `mutationId`
- * and `response` the stored result a replay gets back. Purged at 30 days.
+ * and `response` the stored result a replay gets back. Purged with the
+ * tombstones, at the sync horizon (`SYNC_PURGE_HORIZON_DAYS`).
  */
 export default class extends BaseSchema {
   protected tableName = 'sync_mutations'

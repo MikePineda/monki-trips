@@ -364,7 +364,7 @@ test.group('Schema', () => {
     )
   })
 
-  test('deleting a user cascades to tokens, memberships and push subscriptions', async ({
+  test('deleting a user cascades to tokens and push subscriptions and leaves its memberships as tombstones', async ({
     assert,
   }) => {
     const owner = await insertUser()
@@ -380,9 +380,17 @@ test.group('Schema', () => {
       .table('push_subscriptions')
       .insert({ user_id: owner, endpoint: 'https://push.example.com/1', p256dh: 'k', auth: 'a' })
 
+    // While the membership is live the account cannot go: the others would never hear of it.
+    await assert.rejects(
+      () => db.transaction((trx) => trx.from('users').where('id', owner).delete()),
+      /trip_members_live_user_check/
+    )
+    await db.from('trip_members').where('user_id', owner).update({ deleted_at: new Date() })
     await db.from('users').where('id', owner).delete()
 
-    assert.isEmpty(await db.from('trip_members').where('user_id', owner))
+    const [member] = await db.from('trip_members').where('trip_id', tripId)
+    assert.isNull(member.user_id)
+    assert.isNotNull(member.deleted_at)
     assert.isEmpty(await db.from('user_tokens').where('user_id', owner))
     assert.isEmpty(await db.from('push_subscriptions').where('user_id', owner))
     const [trip] = await db.from('trips').where('id', tripId)

@@ -12,6 +12,7 @@ import {
 } from '@monkitrips/shared'
 import type User from '#models/user'
 import { Clock } from '#services/clock'
+import { syncHorizon } from '#domain/data_retention'
 import { clampChangedAt, lwwMerge } from '#domain/lww_merge'
 import { parseIsoInstant } from '#domain/iso_instant'
 import { isUniqueViolation } from '#exceptions/unique_violation'
@@ -287,6 +288,17 @@ export class MutationApplier {
     }
   }
 
+  /**
+   * Whether the change was made before the sync horizon. The tombstone and
+   * the stored answer of such a creation may be purged, so a late resend of
+   * it would look new and bring a deleted row back. Reads the instant the
+   * device sent: the clamped one never is that old.
+   */
+  private isForgotten(mutation: SyncMutation, ctx: DeriveContext): boolean {
+    const madeAt = parseIsoInstant(mutation.changedAt)
+    return madeAt !== null && madeAt.getTime() < syncHorizon(new Date(ctx.now)).getTime()
+  }
+
   private async applyDelete(
     spec: EntitySpec,
     mutation: SyncMutation,
@@ -343,6 +355,10 @@ export class MutationApplier {
           row: rowToWire(spec, existing) as unknown as SyncMutationResult['row'],
         }
       }
+    }
+
+    if (!current && this.isForgotten(mutation, ctx)) {
+      throw MutationRejected.code(i18n, 'E_SYNC_CURSOR_EXPIRED')
     }
 
     // Fields that are not columns (an expense's `shares`) go to the hooks once they win the merge.

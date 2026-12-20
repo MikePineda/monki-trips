@@ -16,8 +16,9 @@ export default class TripMember extends BaseModel {
   @column()
   declare tripId: string
 
+  /** Null only on the tombstone of somebody whose account was deleted for good. */
   @column()
-  declare userId: string
+  declare userId: string | null
 
   @column()
   declare role: TripMemberRole

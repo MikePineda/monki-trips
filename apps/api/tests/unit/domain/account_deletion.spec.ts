@@ -1,5 +1,5 @@
 import { test } from '@japa/runner'
-import { deletionDate, soleOwnedSharedTrips, soloTrips } from '#domain/account_deletion'
+import { deletionDate, soleOwnedSharedTrips } from '#domain/account_deletion'
 
 test.group('Account deletion', () => {
   test('the hard delete is scheduled thirty days out', ({ assert }) => {
@@ -19,17 +19,6 @@ test.group('Account deletion', () => {
         { tripId: 'edited', role: 'editor', otherMemberCount: 3 },
       ]),
       ['shared']
-    )
-  })
-
-  test('only owned trips without other members go with the account', ({ assert }) => {
-    assert.deepEqual(
-      soloTrips([
-        { tripId: 'shared', role: 'owner', otherMemberCount: 1 },
-        { tripId: 'solo', role: 'owner', otherMemberCount: 0 },
-        { tripId: 'edited', role: 'editor', otherMemberCount: 0 },
-      ]),
-      ['solo']
     )
   })
 })

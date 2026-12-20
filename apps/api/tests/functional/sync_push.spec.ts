@@ -2,6 +2,7 @@ import { test } from '@japa/runner'
 import { randomUUID } from 'node:crypto'
 import { DateTime } from 'luxon'
 import db from '@adonisjs/lucid/services/db'
+import { SYNC_PURGE_HORIZON_DAYS } from '@monkitrips/shared'
 import { actingAs } from '#tests/helpers/acting_as'
 import { makeUser } from '#tests/helpers/make_user'
 import { addMember, makeTrip } from '#tests/helpers/make_trip'
@@ -156,7 +157,8 @@ test.group('Sync push', (group) => {
       trip.id,
       'stop',
       { name: 'Ancient' },
-      { changedAt: '2020-01-01T00:00:00.000Z' }
+      // Beyond the 45 day window, inside the 90 day horizon past which no row is created.
+      { changedAt: '2026-08-20T00:00:00.000Z' }
     )
 
     await pushApplied(client, owner, stop)
@@ -167,6 +169,33 @@ test.group('Sync push', (group) => {
     const [ancient] = await db.from('stops').where('id', old.id)
     assert.equal(future.field_clock.name, now)
     assert.equal(ancient.field_clock.name, now - 45 * 24 * 60 * 60 * 1000)
+  })
+
+  test('a row cannot be created with a change older than the sync horizon; an edit can be that old', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const horizon = clock.at.getTime() - SYNC_PURGE_HORIZON_DAYS * 24 * 60 * 60_000
+    const madeAt = (ms: number) => ({ changedAt: new Date(ms).toISOString() })
+
+    const kept = mutation(trip.id, 'stop', { name: 'Harbour Town' }, madeAt(horizon))
+    await pushApplied(client, owner, kept)
+    const refused = mutation(trip.id, 'stop', { name: 'Old Pier' }, madeAt(horizon - 1))
+    const result = await pushOne(client, owner, refused)
+
+    assert.equal(result.status, 'rejected')
+    assert.equal(result.error?.code, 'E_SYNC_CURSOR_EXPIRED')
+    await dbAssert.assertMissing('stops', { id: refused.id })
+    const edit = mutation(
+      trip.id,
+      'stop',
+      { countryCode: 'AU' },
+      { id: kept.id, ...madeAt(horizon - 1) }
+    )
+    await pushApplied(client, owner, edit)
   })
 
   test('update after delete is rejected', async ({ client, assert }) => {

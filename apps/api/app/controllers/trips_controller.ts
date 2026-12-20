@@ -15,10 +15,12 @@ import Trip from '#models/trip'
 import type User from '#models/user'
 import { Clock } from '#services/clock'
 import { TripCreation } from '#services/trip_creation'
+import { tripDates } from '#services/trip_dates'
 import { TripMembership } from '#services/trip_membership'
 import { TripSnapshot } from '#services/trip_snapshot'
 import { ApiException } from '#exceptions/api_exception'
 import { isUniqueViolation } from '#exceptions/unique_violation'
+import { isTripRestorable } from '#domain/data_retention'
 import { tripPurgeDate } from '#domain/trip_lifecycle'
 import { toDeletedTripWire } from '#transformers/deleted_trip_wire'
 import { toTripListItem, toTripWire } from '#transformers/trip_wire'
@@ -116,13 +118,16 @@ export default class TripsController {
    * Brings the trip back. Its live memberships are re-stamped in the same
    * transaction: their clients dropped the trip while it was deleted, and a
    * membership newer than a pull cursor makes the next pull deliver the
-   * whole trip again (see `SyncPull`). The trip is locked and read again
-   * first: a purge of it in progress finishes, and then the answer is 404.
+   * whole trip again (see `SyncPull`). 404 from the deadline on, whether or
+   * not the purge has run: the trip is locked and read again first, so one
+   * a purge claimed meanwhile (its files are going) never comes back.
    */
   async restore(ctx: HttpContext): Promise<ApiEnvelope<TripWire>> {
     const restored = await db.transaction(async (trx) => {
       const trip = await Trip.query({ client: trx }).where('id', ctx.trip.id).forUpdate().first()
-      if (!trip) throw new ApiException('E_ROW_NOT_FOUND')
+      if (!trip || !isTripRestorable(tripDates(trip), this.clock.now())) {
+        throw new ApiException('E_ROW_NOT_FOUND')
+      }
       trip.deletedAt = null
       trip.purgeAfter = null
       trip.updatedBy = ctx.membership.userId

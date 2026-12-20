@@ -71,6 +71,25 @@ test.group('Recently deleted trips', (group) => {
     assert.deepEqual(await names(), ['Newest', 'Older'])
   })
 
+  test('a trip can be restored until its deadline, not from then on, whether or not the purge ran', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const inTime = await deletedTrip(owner, 'In time', new Date(NOW.getTime() + 1000))
+    const late = await deletedTrip(owner, 'Late', NOW)
+
+    await expectStatus(actingAs(client.post(`/api/v1/trips/${inTime.id}/restore`), owner), 200)
+    const response = await expectStatus(
+      actingAs(client.post(`/api/v1/trips/${late.id}/restore`), owner),
+      404
+    )
+
+    assert.equal(response.body().code, 'E_ROW_NOT_FOUND')
+    await late.refresh()
+    assert.isNotNull(late.deletedAt)
+  })
+
   test('an editor, a former owner and a stranger do not see it', async ({ client, assert }) => {
     const owner = await makeUser()
     const editor = await makeUser()

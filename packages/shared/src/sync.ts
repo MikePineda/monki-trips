@@ -49,7 +49,12 @@ export type SyncResultStatus = (typeof SYNC_RESULT_STATUSES)[number]
 /** How far back a client clock may claim a change happened (skewed devices): the domain merge's clamp, in days. */
 export const SYNC_CHANGED_AT_WINDOW_DAYS = LWW_MAX_AGE_MS / 86_400_000
 
-/** Tombstones older than this are purged; a pull cursor older than this answers 410. */
+/**
+ * How long sync remembers. Tombstones and the stored answers of
+ * `POST /sync/push` older than this are purged; a pull cursor older than
+ * this answers 410; and a change older than this creates no row, since its
+ * tombstone may be gone.
+ */
 export const SYNC_PURGE_HORIZON_DAYS = 90
 
 /** Mutations per push request. */

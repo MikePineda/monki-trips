@@ -3,10 +3,13 @@ import { Logger } from '@adonisjs/core/logger'
 import drive from '@adonisjs/drive/services/main'
 import { purgeFailure } from '#services/purge/purge_failure'
 
-/** A storage call that takes longer counts as failed: a row lock is held meanwhile. */
+/**
+ * A storage call that takes longer counts as failed, though the storage may
+ * still finish it: callers never conclude that the file is still there.
+ */
 export const DELETE_TIMEOUT_MS = 10_000
 
-/** Deletes the bytes of documents from the private store. */
+/** Deletes the bytes of documents from the private store. No caller holds a transaction meanwhile. */
 @inject()
 export class DocumentFiles {
   constructor(private readonly logger: Logger) {}

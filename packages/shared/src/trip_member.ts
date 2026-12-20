@@ -4,6 +4,7 @@ import type { TripMemberRole } from './trip_member_role.ts'
 export interface TripMember {
   id: string
   tripId: string
+  /** Always set on a live membership; null on the tombstone of somebody whose account is gone. */
   userId: string
   role: TripMemberRole
   /** Display name of the account, denormalised for the members screen. */

@@ -10,9 +10,9 @@ export interface PurgeLimits {
   rowsPerBatch: number
   /** Rows of one kind a run removes in bulk. */
   rowsPerRun: number
-  /** Trips, accounts or documents (each its own transaction) a run goes through. */
+  /** Trips, accounts or documents with a file a run goes through. */
   itemsPerRun: number
-  /** No new batch or item starts after this long. */
+  /** No new batch, item or file starts after this long. */
   budgetMs: number
 }
 
