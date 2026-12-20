@@ -70,6 +70,7 @@
       "waiting": "esperando tipo de cambio",
       "needsDetails": "faltan detalles",
       "pending": "pendiente",
+      "failed": "requiere atención",
       "edit": "Editar gasto"
     }
   },

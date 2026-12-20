@@ -70,6 +70,7 @@
       "waiting": "waiting for rate",
       "needsDetails": "add details",
       "pending": "pending",
+      "failed": "needs attention",
       "edit": "Edit expense"
     }
   },
