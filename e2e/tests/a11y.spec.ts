@@ -91,6 +91,15 @@ async function arrange(account: E2eAccount): Promise<Arranged> {
         },
       },
     ])
+    // A deleted trip, so the trip list shows its "Recently deleted" section.
+    await api.deleteTrip(
+      await api.createTrip({
+        name: 'Cancelled weekend',
+        startsOn: trip.startsOn,
+        endsOn: trip.startsOn,
+        baseCurrency: 'EUR',
+      })
+    )
     const eventId = snapshot.events.find((event) => event.title === 'Harbour walk')!.id
     const documentId = snapshot.documents.find((doc) => doc.title === 'Entry pass')!.id
     const inviteToken = await api.createInvitationLink(trip.tripId)
@@ -126,7 +135,14 @@ function signedInScreens(t: Arranged): Screen[] {
     }
   }
   return [
-    { name: 'trips', open: go('/trips', (p) => p.getByTestId('trips.list')) },
+    {
+      name: 'trips',
+      open: async (page) => {
+        await page.goto('/trips')
+        await visible(page.getByTestId('trips.list'))
+        await visible(page.getByTestId('trips.deleted.restore'))
+      },
+    },
     { name: 'passport', open: go('/passport', (p) => p.getByTestId('passport.openMap')) },
     {
       name: 'passport map',
