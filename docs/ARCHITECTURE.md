@@ -66,3 +66,9 @@ a `BEFORE INSERT OR UPDATE` trigger with `sync_stamp()`. Pull pages by
 `(change_xid, change_seq)` below the snapshot's xmin so concurrent
 transactions are never skipped. Writes to trip content go through one push
 endpoint with per-field last-write-wins.
+
+On the device, `SyncStarter` (startup bundle) loads `SyncService`, the outbox
+and their mappers as a lazy chunk once somebody is signed in; a cached session
+counts, offline too. With no session nothing is pulled or pushed: the outbox
+keeps its entries for the same account's next sign-in. `architecture.spec`
+keeps the sync loop, the outbox, Dexie and uuid out of the startup bundle.
