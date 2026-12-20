@@ -105,7 +105,10 @@ test.describe('J11 invitation', () => {
     await expect(page.getByTestId('trip.members.traveller')).toHaveCount(2)
     await page.getByTestId('trip.members.addTraveller').click()
     await page.getByRole('dialog').getByTestId('trip.members.travellerName').fill('Little one')
+    const sent = page.waitForResponse((response) => response.url().endsWith('/api/v1/sync/push'))
     await page.getByRole('dialog').getByTestId('trip.members.travellerSave').click()
+    // It leaves this device at once, not with the next time the app opens.
+    expect((await sent).status()).toBe(200)
     await expect(page.getByTestId('trip.members.traveller')).toHaveCount(3)
     await expect(page.getByTestId('trip.members.traveller').nth(2)).toContainText('Little one')
     await expect(page.getByTestId('trip.members.traveller').nth(2)).toContainText('No account')

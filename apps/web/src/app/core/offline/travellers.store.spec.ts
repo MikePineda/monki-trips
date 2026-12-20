@@ -7,6 +7,7 @@ import {
   resetOfflineTesting,
 } from '../../../testing/offline-testing'
 import type { MonkiTripsDb } from './db'
+import { SyncService } from './sync.service'
 import { TravellersStore, type TravellerMutationPayload } from './travellers.store'
 
 function traveller(overrides: Partial<Traveller> = {}): Traveller {
@@ -26,12 +27,15 @@ describe('TravellersStore', () => {
   let store: TravellersStore
 
   beforeEach(() => {
+    // Offline: what is queued stays in the outbox for the specs to read.
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     db = freshOfflineDb()
     TestBed.configureTestingModule({ providers: provideOfflineTesting({ db }) })
     store = TestBed.inject(TravellersStore)
   })
 
   afterEach(async () => {
+    vi.restoreAllMocks()
     await resetOfflineTesting(db)
   })
 
@@ -93,6 +97,17 @@ describe('TravellersStore', () => {
     expect(await db.travellers.get('tv-2')).toBeUndefined()
     expect((await payloads())[0]).toMatchObject({ op: 'delete', id: 'tv-2', changes: {} })
     expect((await db.outbox.toArray())[0].kind).toBe('traveller.delete')
+  })
+
+  it('every change asks for a push, so the others see it without waiting for the next sync', async () => {
+    const requestPush = vi.spyOn(TestBed.inject(SyncService), 'requestPush').mockReturnValue()
+
+    const added = await store.add('trip-1', 'Little one')
+    expect(requestPush).toHaveBeenCalledTimes(1)
+    await store.rename(added.id, 'Little captain')
+    expect(requestPush).toHaveBeenCalledTimes(2)
+    await store.remove(added.id)
+    expect(requestPush).toHaveBeenCalledTimes(3)
   })
 
   it('a refill from the server keeps every row whose change is still in the outbox', async () => {

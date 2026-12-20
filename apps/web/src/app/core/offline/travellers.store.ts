@@ -5,6 +5,7 @@ import { CLOCK } from './clock'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore } from './outbox.store'
 import type { TravellerRecord } from './records'
+import { SyncService } from './sync.service'
 import { toTravellerRecord } from './traveller-record'
 
 /** Outbox kinds of a traveller change. */
@@ -30,7 +31,8 @@ export interface TravellerMutationPayload {
 /**
  * Travellers on the device: the server's rows refilled from a snapshot or
  * a pull, plus local additions, renames and removals written through the
- * outbox (`syncState: 'pending'` until the server answers). A traveller
+ * outbox and sent at once when online (`syncState: 'pending'` until the
+ * server answers). A traveller
  * without an account (`userId` null) is a person the app does not know:
  * a child, a friend without the app.
  */
@@ -39,6 +41,7 @@ export class TravellersStore {
   private readonly database = inject(OFFLINE_DB)
   private readonly outbox = inject(OutboxStore)
   private readonly clock = inject(CLOCK)
+  private readonly sync = inject(SyncService)
 
   /**
    * The server's live travellers of a trip replace the device's, except
@@ -124,5 +127,6 @@ export class TravellersStore {
       kind: op === 'delete' ? TRAVELLER_DELETE : TRAVELLER_UPSERT,
       payload,
     })
+    this.sync.requestPush()
   }
 }
