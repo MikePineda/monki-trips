@@ -369,7 +369,7 @@ test.group('Push reminders job', (group) => {
     const scheduler = await app.container.make(Scheduler)
     const reminders = await job()
 
-    assert.deepEqual(scheduler.jobNames, ['push:prune', 'push:reminders'])
+    assert.deepEqual(scheduler.jobNames, ['push:prune', 'push:reminders', 'data:purge'])
     assert.equal(reminders.name, 'push:reminders')
     assert.equal(reminders.interval, 'minute')
   })

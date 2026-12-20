@@ -83,12 +83,12 @@ test.group('Scheduler', (group) => {
     await db.assertHas('scheduler_runs', { job: 'spec:healthy', status: 'done' })
   })
 
-  test('the container scheduler registers push:prune first and is idle under test', async ({
+  test('the container scheduler registers every job, the purge last, and is idle under test', async ({
     assert,
   }) => {
     const scheduler = await app.container.make(Scheduler)
 
-    assert.deepEqual(scheduler.jobNames, ['push:prune', 'push:reminders'])
+    assert.deepEqual(scheduler.jobNames, ['push:prune', 'push:reminders', 'data:purge'])
     assert.isFalse(scheduler.running)
   })
 
