@@ -753,4 +753,61 @@ describe('SyncService', () => {
     expect(api.pushedIds()).toContain(late?.id)
     expect(await db.outbox.count()).toBe(0)
   })
+
+  describe('never loses a change', () => {
+    it('a parent with no answer holds back its child, though a push was asked for meanwhile', async () => {
+      const event = await outbox.enqueueMutation(db, 't1', {
+        entity: 'event',
+        op: 'upsert',
+        id: 'e1',
+        changes: { kind: 'flight', title: 'Flight' },
+        changedAt: clock.now,
+      })
+      clock.advance(1)
+      const leg = await outbox.enqueueMutation(db, 't1', {
+        entity: 'segment',
+        op: 'upsert',
+        id: 'g1',
+        changes: { eventId: 'e1', position: 1 },
+        changedAt: clock.now,
+      })
+      const push = api.push.bind(api)
+      vi.spyOn(api, 'push').mockImplementationOnce(async (entries) => {
+        void sync.push()
+        api.failNextPushWith(new TypeError('Failed to fetch'))
+        return push(entries)
+      })
+
+      await sync.push()
+      await sync.push()
+
+      expect(api.pushedIds()).toEqual([event.id])
+      clock.advance(60_000)
+      await sync.push()
+      expect(api.pushedIds()).toEqual([event.id, event.id, leg.id])
+    })
+
+    it('a push asked for at any moment while another ends still sends its change', async () => {
+      for (let turns = 0; turns < 40; turns += 1) {
+        await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+        let late: Promise<void> | undefined
+        // The closing pull fails: from there to the end of the push there are only microtasks.
+        vi.spyOn(api, 'pull').mockImplementationOnce(async () => {
+          await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+          late = (async () => {
+            for (let turn = 0; turn < turns; turn += 1) {
+              await Promise.resolve()
+            }
+            await sync.push()
+          })()
+          throw new TypeError('Failed to fetch')
+        })
+
+        await sync.push()
+        await late
+
+        expect(await db.outbox.count(), `${turns} microtasks in`).toBe(0)
+      }
+    })
+  })
 })
