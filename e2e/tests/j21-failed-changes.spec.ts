@@ -12,6 +12,7 @@ import { RAW_KEY, signIn } from '../sign-in.ts'
  * (e2e/refused-change.ts). Opened, the time is fixed and accepted on its
  * own; what else that save carried (the notes) is still refused and only
  * Retry takes it to the server. Discarded, the server's version shows again.
+ * The event says so too, and its own "Review" leads to the same sheet.
  */
 test.use({ serviceWorkers: 'block' })
 
@@ -107,6 +108,31 @@ test.describe('J21 changes the server refuses', () => {
     await expect(
       page.locator('[data-testid="plan.day"][data-date="2027-03-28"]').getByTestId('plan.event')
     ).toContainText('03:30')
+  })
+
+  test('the event is marked where it is and solved from its own detail', async ({ page }) => {
+    await signIn(page, solo)
+    await refuseEventChange(page, tripId, eventId)
+    const row = page.getByTestId('plan.event')
+    await expect(row).toContainText('Needs attention')
+
+    await row.click()
+    const detail = page.getByRole('dialog').filter({ has: page.getByTestId('events.detail') })
+    await expect(detail.getByTestId('events.detail.refused')).toHaveText('Needs attention')
+    await detail.getByTestId('events.detail.review').click()
+    const sheet = page.getByRole('dialog', { name: 'Pending' })
+    await sheet.getByTestId('pending.discard').click()
+    await page.getByTestId('ui.confirm.confirm').click()
+
+    // Solved: the event stays open with the server's values, no mark, and the focus inside.
+    await expect(sheet).toHaveCount(0, { timeout: 15_000 })
+    await expect(detail.getByTestId('events.detail.refused')).toHaveCount(0)
+    await expect(detail.getByTestId('events.detail.review')).toHaveCount(0)
+    await expect(detail.getByTestId('events.detail.starts')).toContainText('21:00')
+    await expect
+      .poll(() => detail.evaluate((dialog) => dialog.contains(document.activeElement)))
+      .toBe(true)
+    await expect(row).not.toContainText('Needs attention')
   })
 
   test("a refused change is discarded and the server's version shows again", async ({

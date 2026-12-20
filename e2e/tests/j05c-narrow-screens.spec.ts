@@ -9,6 +9,7 @@ import { seedDepartureTrip } from '../departure-trip.ts'
 import { expect, test } from '../fixtures.ts'
 import { seedNarrowTrip, type NarrowTrip } from '../narrow-trip.ts'
 import { openPendingSheet, refuseEventChange } from '../refused-change.ts'
+import { refuseLocalRows } from '../refused-rows.ts'
 import { signIn } from '../sign-in.ts'
 
 /**
@@ -24,7 +25,8 @@ import { signIn } from '../sign-in.ts'
  * "Mark as settled" buttons), the trip history, the passport, its map and
  * the trip recap with long place names, Kiko's chat with an open
  * proposal, its composer above the tab bar, and the Pending sheet with a
- * long title.
+ * long title. At 320 px the mark of a refused change is whole on every row
+ * that carries it, in both languages.
  *
  * With E2E_SCREENSHOTS=1 it also writes the 390 × 844 screenshots of the
  * Money tab and Where we sleep, light and dark, to e2e/screenshots/money/
@@ -395,6 +397,75 @@ test.describe('J05c trip screens on a narrow phone', () => {
       expect(box.x + box.width, action).toBeLessThanOrEqual(page.viewportSize()!.width)
     }
   })
+
+  for (const lang of ['en', 'es'] as const) {
+    test(`the mark of a refused change is whole on every row at 320 px, in ${lang}`, async ({
+      page,
+    }) => {
+      const api = await ApiSession.signIn(solo)
+      try {
+        await api.push(trip.tripId, [
+          {
+            entity: 'task',
+            id: randomUUID(),
+            changes: {
+              title: 'Print the vouchers of every guesthouse on the way',
+              priority: 'high',
+              dueOn: trip.startsOn,
+            },
+          },
+        ])
+      } finally {
+        await api.dispose()
+      }
+      const words = { en: /needs? attention/i, es: /requieren? atención/i }[lang]
+      const at = `/t/${trip.tripId}`
+
+      await page.setViewportSize({ width: 320, height: 640 })
+      await signIn(page, solo)
+      await page.goto('/settings')
+      await page.getByTestId(`settings.lang.${lang}`).click()
+      await page.goto(`${at}/more/checklist`)
+      await page.getByTestId('checklist.add').click()
+      await expect(page.getByTestId('checklist.item')).toHaveCount(7)
+      await expect(page.getByTestId('ui.checkRow.pending')).toHaveCount(0, { timeout: 15_000 })
+      // As wide as a task row gets: high priority and the link to its document.
+      await refuseLocalRows(page, 'tasks', { origin: 'document', sourceDocumentId: randomUUID() })
+      await refuseLocalRows(page, 'events')
+      await refuseLocalRows(page, 'expenses')
+
+      const places = [
+        { path: `${at}/more/checklist`, mark: page.getByTestId('ui.checkRow.refused') },
+        { path: `${at}/more/tasks`, mark: page.getByTestId('ui.checkRow.refused') },
+        { path: `${at}/plan`, mark: page.locator('.mk-event__badge') },
+        { path: `${at}/today`, mark: page.getByTestId('today.next.sync') },
+        { path: `${at}/today`, mark: page.getByTestId('today.tonight.sync') },
+        { path: `${at}/today`, mark: page.getByTestId('today.money.refused') },
+      ]
+      for (const { path, mark } of places) {
+        await page.goto(path)
+        await expect(mark.first(), path).toBeVisible()
+        for (const one of await mark.all()) {
+          await expect(one, path).toContainText(words)
+          await expect(one.locator('mk-icon'), path).toBeVisible()
+          const cut = await one.evaluate((element) =>
+            [element, ...element.querySelectorAll('*')].some(
+              (part) => part.scrollWidth > part.clientWidth + 1 && part.clientWidth > 0
+            )
+          )
+          expect(cut, `${path}: the words are cut`).toBe(false)
+        }
+        expect(await overflowing(page), path).toEqual([])
+      }
+
+      await page.goto(`${at}/plan`)
+      await page.getByTestId('plan.event').first().click()
+      const detail = page.getByRole('dialog')
+      await expect(detail.getByTestId('events.detail.refused')).toContainText(words)
+      await expect(detail.getByTestId('events.detail.review')).toBeVisible()
+      expect(await overflowing(page), 'event detail').toEqual([])
+    })
+  }
 
   test('the Notifications settings section stays inside the screen, upcoming reminders included', async ({
     page,
