@@ -63,13 +63,15 @@ relevant ones:
     after the first boot of that day) and logs one line with `mode` and
     `counts`: `data due to be purged (nothing was deleted)`.
   - **Read the report.** Find it in the `app` logs with
-    `"job":"data:purge"`. `trips.trips`: deleted trips past their window.
-    `accounts`: `accounts` that would go, `soloTrips` that would go with
-    them, `blocked` ones kept because they own a trip other people use (they
-    stay until the trip has another owner or no other members).
-    `tombstones`: deleted rows per table, `held` ones that stay because
-    another row points at them, and `documentFiles` to delete from storage.
-    `sync_mutations` and `user_tokens`: `rows`. Compare the trips and
+    `"job":"data:purge"`. `trips`: deleted `trips` past their window and
+    the `files` in them. `accounts`: `accounts` that would go, `soloTrips`
+    that would go with them and their `files`, `blocked` ones kept because
+    they own a trip other people use (they stay until the trip has another
+    owner or no other members). `tombstones`: deleted rows per table, `held`
+    ones that stay because another row points at them, and `documentFiles`
+    to delete from storage. `sync_mutations` and `user_tokens`: `rows`. The
+    three file counts add up to what leaves the bucket; rows inside a trip
+    or an account that goes are not listed apart. Compare the trips and
     accounts with what you expect before going on:
     `select count(*) from trips where deleted_at is not null and purge_after <= now();`
     and `select count(*) from users where deletion_scheduled_at <= now();`.
@@ -81,12 +83,17 @@ relevant ones:
     was deleted; a large backlog takes several days (the limits are in
     `docs/CONTRACTS.md`).
   - **When something fails.** `failed` above zero in the counts means some
-    trips, accounts or documents were kept, most often because storage did
-    not answer (`a document file could not be deleted`); the next run tries
-    again. `a purge step failed` stops only that kind of data and marks the
-    run `failed` in `scheduler_runs`.
+    trips, accounts or documents wait, most often because storage did not
+    answer (`a document file could not be deleted`); `unfinished` means time
+    ran out. The next run goes on with them. `a purge step failed` stops
+    only that kind of data and marks the run `failed` in `scheduler_runs`.
+  - **What is already claimed.** `purge_started_at` on a trip or an account
+    means some of its files may be gone: nobody can open or restore it, and
+    it stays so until a run finishes it. To see what waits:
+    `select count(*) from trips where purge_started_at is not null;` and the
+    same on `users`. Never clear the mark by hand.
   - **Stop it.** Set `DATA_PURGE=report` and redeploy. What was already
-    deleted only comes back from the backup.
+    deleted or claimed only comes back from the backup.
 - **Load a trip from a file:** dry run first, then import, from your machine
   as your own account, never from a cloud session. With the app running
   locally against your database: `node ace trip:import <file> --user <your e-mail> --dry-run`
