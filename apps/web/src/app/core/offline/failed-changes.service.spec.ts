@@ -138,7 +138,7 @@ describe('FailedChangesService', () => {
       })
     })
 
-    it('a value fixed on the device since is what goes, with a fresh time', async () => {
+    it('a value fixed on the device since is what goes', async () => {
       hold()
       await db.events.put(eventRecord({ startsLocal: '2027-03-28T03:30', syncState: 'failed' }))
       const id = await refuse({
@@ -146,13 +146,19 @@ describe('FailedChangesService', () => {
         id: 'e1',
         changes: { startsLocal: '2027-03-28T02:30' },
       })
+      await queue({
+        entity: 'event',
+        id: 'e1',
+        changes: { startsLocal: '2027-03-28T03:30' },
+        changedAt: LATER,
+      })
 
       await failed.retry(id)
 
       expect(await db.outbox.get(id)).toMatchObject({ state: 'pending', error: null, attempts: 0 })
       expect(await mutationOf(id)).toMatchObject({
         changes: { startsLocal: '2027-03-28T03:30' },
-        changedAt: clock.now,
+        changedAt: LATER,
       })
     })
 
@@ -213,6 +219,8 @@ describe('FailedChangesService', () => {
         changes: { startsOn: '2027-02-30' },
       })
       const notes = await refuse({ entity: 'emergency', id: TRIP, changes: { notes: 'Broken' } })
+      await queue({ entity: 'trip', id: TRIP, changes: { startsOn: '2027-01-22' } })
+      await queue({ entity: 'emergency', id: TRIP, changes: { notes: 'Fixed' } })
 
       await failed.retry(dates)
       await failed.retry(notes)
@@ -243,6 +251,7 @@ describe('FailedChangesService', () => {
         id: 'x1',
         changes: { shares: [wire(share('s-old', 'v2', 900))] },
       })
+      await queue({ entity: 'expense', id: 'x1', changes: { shares: [wire(edited)] } })
 
       await failed.retry(id)
 
@@ -294,6 +303,163 @@ describe('FailedChangesService', () => {
 
       expect(await db.outbox.get(entry.id)).toMatchObject({ state: 'pending', payload: { a: 1 } })
     })
+  })
+
+  /** The sequences of the review: what a change goes through between its refusal and the Retry. */
+  describe('a retry never loses a change', () => {
+    /** The row as an earlier version of the app left it: the server's values, marked as refused. */
+    const overwritten = () => eventRecord({ syncState: 'failed' })
+    const retryAndRefuseAgain = async (id: string) => {
+      await failed.retry(id)
+      await outbox.markSyncing(id)
+      await outbox.reject(id, 'Refused')
+    }
+
+    it("over a row that holds the server's values the person's change goes, the second time too", async () => {
+      hold()
+      await db.events.put(overwritten())
+      const id = await refuse({ entity: 'event', id: 'e1', changes: { title: 'Mine' } })
+
+      await retryAndRefuseAgain(id)
+      await failed.retry(id)
+
+      expect(await mutationOf(id)).toMatchObject({
+        changes: { title: 'Mine' },
+        changedAt: EARLIER,
+      })
+      expect(await db.events.get('e1')).toMatchObject({ title: 'Mine', syncState: 'pending' })
+    })
+
+    it('with two refused changes on the row, retrying the first leaves the second its own value', async () => {
+      hold()
+      await db.events.put(overwritten())
+      const title = await refuse({ entity: 'event', id: 'e1', changes: { title: 'Mine' } })
+      const notes = await refuse({ entity: 'event', id: 'e1', changes: { notes: 'Mine too' } })
+
+      await failed.retry(title)
+      await failed.retry(notes)
+
+      expect((await mutationOf(notes))?.changes).toEqual({ notes: 'Mine too' })
+      expect(await db.events.get('e1')).toMatchObject({ title: 'Mine', notes: 'Mine too' })
+    })
+
+    it('a fix the server accepted settles that field: what is left keeps its time and never the fixed value', async () => {
+      await db.events.put(eventRecord({ title: 'Bad', notes: 'old', syncState: 'failed' }))
+      const id = await refuse({
+        entity: 'event',
+        id: 'e1',
+        changes: { title: 'Bad', notes: 'old' },
+      })
+      await queue({ entity: 'event', id: 'e1', changes: { title: 'Fixed' }, changedAt: LATER })
+      await sync.push()
+      // Another member changes both fields afterwards: the title is settled, so theirs shows.
+      api.queuePullChanges({
+        table: 'events',
+        row: { ...toEventRecord(SERVER_EVENT), title: 'Theirs', notes: 'Theirs too' },
+      })
+      await sync.pull()
+      expect((await db.events.get('e1'))?.title).toBe('Theirs')
+      hold()
+
+      await failed.retry(id)
+
+      expect(await mutationOf(id)).toMatchObject({ changes: { notes: 'old' }, changedAt: EARLIER })
+    })
+
+    it('a fix of everything the refused change carried settles it: nothing is left to decide', async () => {
+      await db.events.put(eventRecord({ title: 'Bad', syncState: 'failed' }))
+      await refuse({ entity: 'event', id: 'e1', changes: { title: 'Bad' } })
+      await queue({ entity: 'event', id: 'e1', changes: { title: 'Fixed' }, changedAt: LATER })
+
+      await sync.push()
+
+      expect(await db.outbox.count()).toBe(0)
+      expect((await db.events.get('e1'))?.syncState).toBeUndefined()
+    })
+
+    it('a fix still queued: the retry carries it without claiming the other fields were edited', async () => {
+      hold()
+      await db.events.put(eventRecord({ title: 'Fixed', notes: 'old', syncState: 'failed' }))
+      const id = await refuse({
+        entity: 'event',
+        id: 'e1',
+        changes: { title: 'Bad', notes: 'old' },
+      })
+      const fix = await queue({
+        entity: 'event',
+        id: 'e1',
+        changes: { title: 'Fixed' },
+        changedAt: LATER,
+      })
+
+      await failed.retry(id)
+
+      expect(await mutationOf(id)).toMatchObject({
+        changes: { title: 'Fixed', notes: 'old' },
+        changedAt: EARLIER,
+      })
+      expect(await mutationOf(fix)).toMatchObject({ changes: { title: 'Fixed' }, changedAt: LATER })
+    })
+
+    it('an expense in the base currency nobody touched is not an edit, whatever rate the device shows', async () => {
+      hold()
+      await db.expenses.put(
+        expenseRecord({ id: 'x1', amountMinor: 1250, fxRate: '1', syncState: 'failed' })
+      )
+      const changes = { amountMinor: 1250, fxRate: null, fxSource: null, fxRateDate: null }
+      const id = await refuse({ entity: 'expense', id: 'x1', changes })
+
+      await failed.retry(id)
+
+      expect(await mutationOf(id)).toMatchObject({ changes, changedAt: EARLIER })
+    })
+
+    it('an event that became a trip with legs goes with the times of its legs, not the refused one', async () => {
+      hold()
+      const leg = toSegmentRecord(blankSegment({ id: 'g1', tripId: TRIP, eventId: 'e1' }))
+      const row = eventRecord({ startsLocal: leg.departsLocal, startTz: leg.departsTz })
+      await db.events.put({ ...row, syncState: 'failed' })
+      await db.segments.put(leg)
+      const id = await refuse({
+        entity: 'event',
+        id: 'e1',
+        changes: { kind: 'flight', startsLocal: '2027-03-28T02:30' },
+      })
+
+      await failed.retry(id)
+
+      expect((await mutationOf(id))?.changes).toEqual({
+        kind: 'flight',
+        startsLocal: leg.departsLocal,
+      })
+      expect((await db.events.get('e1'))?.startsLocal).toBe(leg.departsLocal)
+    })
+
+    it("a split another member changed after the refusal is not taken for the person's", async () => {
+      hold()
+      await db.expenses.put(expenseRecord({ id: 'x1', amountMinor: 1250, syncState: 'failed' }))
+      const mine = [wire(share('s-mine', 'v2', 1250))]
+      const id = await refuse({ entity: 'expense', id: 'x1', changes: { shares: mine } })
+      await db.expenseShares.put(share('s-theirs', 'v1', 1250, LATER))
+
+      await failed.retry(id)
+
+      expect((await mutationOf(id))?.changes).toEqual({ shares: mine })
+      expect((await db.expenseShares.toArray()).map(wire)).toEqual(mine)
+    })
+  })
+
+  it('a discard against a snapshot without the list of the row changes nothing: the row may be live', async () => {
+    hold()
+    serverHas({})
+    const local = eventRecord({ title: 'Night walk', syncState: 'failed' })
+    await db.events.put(local)
+    const id = await refuse({ entity: 'event', id: 'e1', changes: { title: 'Night walk' } })
+
+    await expect(failed.discard(id)).rejects.toThrow()
+
+    expect(await db.events.get('e1')).toEqual(local)
+    expect((await db.outbox.get(id))?.state).toBe('failed')
   })
 
   describe('discard', () => {

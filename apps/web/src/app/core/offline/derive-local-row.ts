@@ -1,6 +1,6 @@
-import type { EventSegmentRow, TripEventRow } from '@monkitrips/shared'
+import { convertToBase, type EventSegmentRow, type TripEventRow } from '@monkitrips/shared'
 import { localDateOf, localToInstant } from '../../domain/zoned-time'
-import type { EventRecord, SegmentRecord } from './records'
+import type { EventRecord, ExpenseRecord, SegmentRecord } from './records'
 
 /**
  * The derived columns the server recomputes after every merge (`startsAt`,
@@ -51,4 +51,35 @@ export function eventFromSegments(event: EventRecord, segments: SegmentRecord[])
     endTz: last.arrivesTz,
     endsAt: last.arrivesAt || null,
   }
+}
+
+/**
+ * The base amount the device can know without the server: identity for the
+ * base currency, the typed rate when there is one, otherwise null (waiting
+ * for the rate the server attaches on sync).
+ */
+export function withLocalBase(expense: ExpenseRecord, baseCurrency: string): ExpenseRecord {
+  if (expense.currency === baseCurrency.toUpperCase()) {
+    return {
+      ...expense,
+      fxRate: '1',
+      fxSource: 'identity',
+      fxRateDate: expense.spentOn,
+      baseAmountMinor: expense.amountMinor,
+    }
+  }
+  if (expense.fxRate) {
+    return {
+      ...expense,
+      baseAmountMinor: Number(
+        convertToBase({
+          amountMinor: expense.amountMinor,
+          currency: expense.currency,
+          baseCurrency,
+          rate: expense.fxRate,
+        })
+      ),
+    }
+  }
+  return { ...expense, baseAmountMinor: null }
 }

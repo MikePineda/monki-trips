@@ -479,19 +479,6 @@ describe('SyncService', () => {
       ])
     })
 
-    it('a rejected split puts the server shares back', async () => {
-      const entry = await queueMySplit()
-      api.rejectNext(entry.id, 'shares must add up')
-      api.sharesNext(entry.id, 'x1', SERVER)
-
-      await sync.push()
-
-      expect(await stored()).toEqual([
-        ['s-a', 'v1', 600],
-        ['s-b', 'v2', 650],
-      ])
-    })
-
     it('an applied split takes the rows the server stored', async () => {
       const entry = await queueMySplit()
       api.sharesNext(entry.id, 'x1', [{ ...share('s-mine', 'v3', 1250), updatedAt: 'server' }])
@@ -755,6 +742,44 @@ describe('SyncService', () => {
   })
 
   describe('never loses a change', () => {
+    const edit = (changes: Record<string, unknown>, id = 'k1') =>
+      ({ entity: 'task', op: 'upsert', id, changes, changedAt: clock.now }) as const
+
+    async function refused(changes: Record<string, unknown>) {
+      const entry = await outbox.enqueueMutation(db, 't1', edit(changes))
+      await outbox.markSyncing(entry.id)
+      await outbox.reject(entry.id, 'Too long')
+      return entry
+    }
+
+    it("after a 410 the refused values come back over the server's row", async () => {
+      await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'failed' })
+      await refused({ title: 'Mine' })
+      api.failNextPullWith(new SyncCursorExpired())
+      api.queuePullChanges({ table: 'tasks', row: { ...TASK, title: 'Server', notes: 'Server' } })
+
+      await sync.pull()
+
+      expect(await db.tasks.get('k1')).toMatchObject({
+        title: 'Mine',
+        notes: 'Server',
+        syncState: 'failed',
+      })
+    })
+
+    it("on boot a refused change shows again over a row an earlier version filled with the server's", async () => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+      await db.tasks.put({ ...TASK, title: 'Server' })
+      await refused({ title: 'Mine' })
+
+      sync.start()
+
+      await vi.waitFor(async () =>
+        expect(await db.tasks.get('k1')).toMatchObject({ title: 'Mine', syncState: 'failed' })
+      )
+    })
+
     it('a parent with no answer holds back its child, though a push was asked for meanwhile', async () => {
       const event = await outbox.enqueueMutation(db, 't1', {
         entity: 'event',
@@ -785,6 +810,62 @@ describe('SyncService', () => {
       clock.advance(60_000)
       await sync.push()
       expect(api.pushedIds()).toEqual([event.id, event.id, leg.id])
+    })
+
+    it('an accepted change is settled at once, before any pull', async () => {
+      await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'pending' })
+      await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
+      api.failNextPullWith(new TypeError('Failed to fetch'))
+
+      await sync.push()
+
+      const row = await db.tasks.get('k1')
+      expect(row?.title).toBe('Mine')
+      expect(row?.syncState).toBeUndefined()
+    })
+
+    it('a refused split stays on the device with its expense until the person decides', async () => {
+      const mine = { id: 's-mine', travellerId: 'v3', shareMinor: 1250 }
+      const rest = { tripId: 't1', expenseId: 'x1', updatedAt: clock.now }
+      await db.expenses.put(EXPENSE)
+      await db.expenseShares.put({ ...mine, ...rest })
+      const entry = await outbox.enqueueMutation(db, 't1', {
+        entity: 'expense',
+        op: 'upsert',
+        id: 'x1',
+        changes: { amountMinor: 1250, shares: [mine] },
+        changedAt: clock.now,
+      })
+      api.rejectNext(entry.id, 'Not now')
+      api.sharesNext(entry.id, 'x1', [{ ...mine, ...rest, id: 's-server', travellerId: 'v1' }])
+
+      await sync.push()
+
+      expect((await db.expenseShares.toArray()).map((share) => share.id)).toEqual(['s-mine'])
+    })
+
+    it('a refused new row survives a 410: the server never had it', async () => {
+      await db.tasks.put({ ...TASK, syncState: 'failed' })
+      await db.tasks.put({ ...TASK, id: 'settled' })
+      await refused({ title: TASK.title })
+      api.failNextPullWith(new SyncCursorExpired())
+
+      await sync.pull()
+
+      expect((await db.tasks.toArray()).map((task) => task.id)).toEqual(['k1'])
+    })
+
+    it('a deletion the server accepts takes the older refused changes of the row along', async () => {
+      await refused({ title: 'Mine' })
+      const other = await outbox.enqueueMutation(db, 't1', edit({ title: 'Other row' }, 'k2'))
+      await outbox.markSyncing(other.id)
+      await outbox.reject(other.id, 'Too long')
+      clock.advance(1)
+      await outbox.enqueueMutation(db, 't1', { ...edit({}), op: 'delete' })
+
+      await sync.push()
+
+      expect((await db.outbox.toArray()).map((entry) => entry.id)).toEqual([other.id])
     })
 
     it('a push asked for at any moment while another ends still sends its change', async () => {

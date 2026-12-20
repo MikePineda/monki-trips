@@ -17,8 +17,15 @@ import { syncedEntitiesKey } from './entity-tables'
 import { META_CURSOR, META_LAST_PULL_AT, META_SYNCED_ENTITIES, MetaStore } from './meta.store'
 import { OnlineStore } from './online.store'
 import { OFFLINE_DB } from './offline-db'
-import { OutboxStore } from './outbox.store'
-import { SYNC_TABLES, type OutboxRecord, type SyncTable } from './records'
+import { OutboxStore, rowKey } from './outbox.store'
+import { restoreRows } from './outbox-values'
+import {
+  SYNC_TABLES,
+  type ExpenseShareRecord,
+  type OutboxRecord,
+  type SyncRowMap,
+  type SyncTable,
+} from './records'
 import { settleSyncState } from './settle-sync-state'
 import { SYNC_API, SyncCursorExpired, type SyncPushResult } from './sync-api'
 
@@ -172,6 +179,14 @@ export class SyncService {
 
   private async boot(): Promise<void> {
     await this.outbox.resetSyncing()
+    try {
+      const db = await this.database
+      await db.transaction('rw', serverChangeTables(db), async () =>
+        restoreRows(db, await this.outbox.unsettledByRow(db))
+      )
+    } catch {
+      // Only what the rows show: the outbox still holds every change, and the sync goes on.
+    }
     if (untracked(this.onlineStore.online)) {
       await this.trigger(() => this.syncNow())
     }
@@ -210,19 +225,29 @@ export class SyncService {
     }
   }
 
-  /** The device's copy of the trips (never the outbox nor the device facts) and the cursor. */
+  /**
+   * The device's copy of the trips (never the outbox nor the device facts)
+   * and the cursor. A row with a refused change stays: the server may
+   * never have had it, and then no pull would bring it back.
+   */
   private async clearCopy(): Promise<void> {
     const db = await this.database
-    await db.transaction(
-      'rw',
-      [...SYNC_TABLES.map((table) => db.table(table)), db.meta],
-      async () => {
-        for (const table of SYNC_TABLES) {
-          await db.table(table).clear()
-        }
-        await db.meta.delete(META_CURSOR)
+    await db.transaction('rw', [...serverChangeTables(db), db.meta], async () => {
+      const unsettled = await this.outbox.unsettledByRow(db)
+      const refused = (table: SyncTable, id: string) =>
+        unsettled.get(rowKey(table, id))?.syncState === 'failed'
+      for (const table of SYNC_TABLES) {
+        await db
+          .table(table)
+          .filter((row: SyncRowMap[SyncTable]) =>
+            table === 'expenseShares'
+              ? !refused('expenses', (row as ExpenseShareRecord).expenseId)
+              : !refused(table, row.id)
+          )
+          .delete()
       }
-    )
+      await db.meta.delete(META_CURSOR)
+    })
   }
 
   /** Sends what may go now, then pulls; false when it ended without an answer. */
@@ -254,15 +279,22 @@ export class SyncService {
     }
     const rejected = result.rejected.find((entry) => entry.id === mutation.id)
     const conflict = result.conflicts.find((entry) => entry.id === mutation.id)
+    const db = await this.database
     if (result.accepted.includes(mutation.id)) {
-      await this.outbox.acknowledge(mutation.id)
+      await db.transaction('rw', serverChangeTables(db), async () => {
+        await this.outbox.supersedeIn(db, mutation.id)
+        await this.outbox.acknowledgeIn(db, mutation.id)
+        await settleSyncState(db, mutation)
+      })
     } else if (rejected) {
       await this.outbox.reject(mutation.id, rejected.message)
       // The row shows "needs attention" until the person decides.
-      await settleSyncState(await this.database, mutation)
+      await settleSyncState(db, mutation)
     } else if (conflict) {
-      const db = await this.database
       await db.transaction('rw', serverChangeTables(db), async () => {
+        if (!conflict.serverRow.deleted) {
+          await this.outbox.supersedeIn(db, mutation.id)
+        }
         await this.outbox.acknowledgeIn(db, mutation.id)
         await applyServerChange(db, conflict.serverRow, await this.outbox.unsettledByRow(db))
       })
@@ -278,10 +310,11 @@ export class SyncService {
 
   /**
    * The split the server keeps for each pushed expense replaces the
-   * device's, whatever the outcome, so a split that lost or was refused
-   * never stays behind (the pull skipped those shares while it was
-   * pending). A newer split of the same expense still in the outbox keeps
-   * the device's rows until its own answer.
+   * device's, so a split that lost never stays behind (the pull skipped
+   * those shares while it was pending). A split of the same expense still
+   * in the outbox keeps the device's rows: a newer one until its own
+   * answer, a refused one, like the rest of its expense, until the person
+   * decides.
    */
   private async adoptServerShares(
     entries: NonNullable<SyncPushResult['expenseShares']>
@@ -291,9 +324,9 @@ export class SyncService {
     }
     const db = await this.database
     await db.transaction('rw', [db.expenseShares, db.outbox], async () => {
-      const pending = await this.outbox.pendingFieldsByRow(db)
+      const unsettled = await this.outbox.unsettledByRow(db)
       for (const { expenseId, shares } of entries) {
-        const fields = pending.get(expenseId)
+        const fields = unsettled.get(rowKey('expenses', expenseId))?.fields
         if (fields && (fields.has('shares') || fields.has('*'))) {
           continue
         }

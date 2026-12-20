@@ -1,6 +1,7 @@
 import type { Table } from 'dexie'
 import type { MonkiTripsDb } from './db'
 import { rowKey, type UnsettledRows } from './outbox.store'
+import { restoreSplit, withOutboxValues } from './outbox-values'
 import { mergePendingRow } from './pending-merge'
 import { SYNC_TABLES, type SyncChange } from './records'
 
@@ -12,8 +13,9 @@ export function serverChangeTables(db: MonkiTripsDb): Table[] {
 /**
  * Writes one server change to its table: an upsert, or a delete. A row the
  * device has changed and the server has not settled (`unsettled`: on its
- * way, or refused and waiting for the person) keeps those fields, and is
- * left alone while its deletion is one of them. Runs inside the caller's
+ * way, or refused and waiting for the person) keeps those fields, as the
+ * outbox holds them when the row itself does not, and is left alone while
+ * its deletion is one of them. Runs inside the caller's
  * transaction on `serverChangeTables`.
  */
 export async function applyServerChange(
@@ -33,12 +35,16 @@ export async function applyServerChange(
   if (mine?.fields.has('*')) {
     return
   }
-  const local = mine ? await table.get(change.row.id) : undefined
-  if (mine && local) {
+  if (mine) {
+    const row = (await table.get(change.row.id)) ?? change.row
+    const local = await withOutboxValues(db, change.table, row, mine.changes)
     await table.put(mergePendingRow(change.table, local, change.row, mine.fields, mine.syncState))
-    return
+    if (change.table === 'expenses') {
+      await restoreSplit(db, change.row, mine)
+    }
+  } else {
+    await table.put(change.row)
   }
-  await table.put(change.row)
   if (change.table === 'tasks' && change.row.origin === 'document' && change.row.sourceDocumentId) {
     await dropOptimisticPrintTasks(db, change.row.id, change.row.sourceDocumentId)
   }
