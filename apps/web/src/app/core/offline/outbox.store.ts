@@ -201,8 +201,10 @@ export class OutboxStore {
    * The server settled entry `id`: what it carried is the person's newer
    * word over the older refused changes of the row, which lose those
    * fields, and leave when nothing else is left of them. A deletion takes
-   * them all, those of the rows that went with it included. Inside the
-   * caller's transaction, before acknowledging `id`.
+   * every older change of the row and of the rows that went with it, refused
+   * or still waiting (one stuck without an answer, one asked for again): the
+   * server could only refuse them, or bring back a row it has forgotten.
+   * Inside the caller's transaction, before acknowledging `id`.
    */
   async supersedeIn(db: MonkiTripsDb, id: string): Promise<void> {
     const entries = fifo(await db.outbox.toArray())
@@ -213,21 +215,23 @@ export class OutboxStore {
     }
     for (const older of entries.slice(0, index)) {
       const mutation = outboxMutation(older)
-      if (older.state === 'failed' && mutation && entries[index].cascade?.includes(mutation.id)) {
-        await this.discardIn(db, older.id)
+      if (!mutation || older.state === 'syncing') {
         continue
       }
-      if (
-        older.state !== 'failed' ||
-        mutation?.entity !== settled.entity ||
-        mutation.id !== settled.id
-      ) {
+      const sameRow = mutation.entity === settled.entity && mutation.id === settled.id
+      if (settled.op === 'delete') {
+        if (sameRow || entries[index].cascade?.includes(mutation.id)) {
+          await this.moveIn(db, older.id, 'superseded')
+        }
+        continue
+      }
+      if (older.state !== 'failed' || !sameRow) {
         continue
       }
       const fields = Object.entries(mutation.changes)
       const left = fields.filter(([field]) => !(field in settled.changes))
-      if (settled.op === 'delete' || (left.length === 0 && fields.length > 0)) {
-        await this.discardIn(db, older.id)
+      if (left.length === 0 && fields.length > 0) {
+        await this.moveIn(db, older.id, 'superseded')
       } else if (left.length < fields.length) {
         const payload: OutboxMutation = { ...mutation, changes: Object.fromEntries(left) }
         await db.outbox.update(older.id, { payload })
@@ -246,6 +250,14 @@ export class OutboxStore {
       attempts: entry.attempts + 1,
       nextAttemptAt: new Date(Date.parse(this.clock()) + backoffMs(entry.attempts)).toISOString(),
     }))
+  }
+
+  /**
+   * No answer to a push that was only a try (the pull before it had failed):
+   * back to pending as it was, so the next sync sends it without a wait.
+   */
+  putBack(id: string): Promise<void> {
+    return this.move(id, 'reset')
   }
 
   /** Pending entries that wait out a backoff may go now: a new session started. */

@@ -369,6 +369,26 @@ describe('RealSyncApi', () => {
     expect(result.rejected).toHaveLength(2)
   })
 
+  it('a deletion of a row the server has no trace of is done: accepted, not a conflict', async () => {
+    const { loader } = clientWith({
+      push: () => ({
+        results: [
+          {
+            mutationId: 'm1',
+            status: 'rejected',
+            error: { code: 'E_ROW_DELETED', message: 'deleted' },
+          },
+        ],
+      }),
+    })
+
+    const result = await new RealSyncApi(loader).push([
+      entry('m1', { ...UPSERT, op: 'delete', changes: {} }, 'task.delete'),
+    ])
+
+    expect(result).toEqual({ accepted: ['m1'], rejected: [], conflicts: [] })
+  })
+
   it('says that an edit is of an existing row and when a person asked for a retry', async () => {
     const { requests, loader } = clientWith({
       push: () => ({ results: [{ mutationId: 'm1', status: 'applied' }] }),

@@ -166,7 +166,7 @@ describe('SyncService', () => {
     expect(await db.events.get('e1')).toMatchObject({ title: 'Fly' })
   })
 
-  it('a newly mapped entity makes the next pull start from scratch once', async () => {
+  it('a newly mapped entity goes on from the cursor, then reads everything from scratch once', async () => {
     await meta.set(META_CURSOR, 'from-an-older-mapping')
     await meta.set(META_SYNCED_ENTITIES, 'event,task,trip')
 
@@ -174,19 +174,21 @@ describe('SyncService', () => {
     await sync.pull()
 
     expect(api.calls).toEqual([
+      { kind: 'pull', cursor: 'from-an-older-mapping' },
       { kind: 'pull', cursor: null },
       { kind: 'pull', cursor: 'fake-1' },
     ])
     expect(await meta.get(META_SYNCED_ENTITIES)).toBe(syncedEntitiesKey())
   })
 
-  it('a cursor stored before the mapping was recorded (a device upgraded from Dexie version 4) pulls from scratch once', async () => {
+  it('a cursor stored before the mapping was recorded (a device upgraded from Dexie version 4) is read to its end, then everything from scratch once', async () => {
     await meta.set(META_CURSOR, 'from-before-the-money-mapping')
 
     await sync.pull()
     await sync.pull()
 
     expect(api.calls).toEqual([
+      { kind: 'pull', cursor: 'from-before-the-money-mapping' },
       { kind: 'pull', cursor: null },
       { kind: 'pull', cursor: 'fake-1' },
     ])
@@ -294,6 +296,139 @@ describe('SyncService', () => {
       { kind: 'push', ids: [a.id] },
       { kind: 'pull', cursor: 'fake-1' },
     ])
+  })
+
+  describe('when the pull of a sync fails', () => {
+    const NO_ANSWER = new TypeError('Failed to fetch')
+
+    it('what waits is sent all the same, and the caller still gets the error', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      api.failNextPullWith(NO_ANSWER)
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+
+      expect(api.calls).toEqual([
+        { kind: 'pull', cursor: null },
+        { kind: 'push', ids: [queued.id] },
+        { kind: 'pull', cursor: null },
+      ])
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('without an answer to the push either, the change keeps its turn for the next sync', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      for (let round = 0; round < 6; round += 1) {
+        api.failNextPullWith(NO_ANSWER)
+        api.failNextPushWith(NO_ANSWER)
+        await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+      }
+      // One doomed request per sync, and no backoff left behind by any of them.
+      expect(api.pushedIds()).toHaveLength(6)
+      expect(await db.outbox.get(queued.id)).toEqual(queued)
+
+      await sync.syncNow()
+
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    /** An ordinary push is asked for while the one after the failed pull travels, unanswered. */
+    async function askedMeanwhile() {
+      api.failNextPullWith(NO_ANSWER)
+      let asked: Promise<void> | undefined
+      vi.spyOn(api, 'push').mockImplementationOnce(async () => {
+        asked = sync.push()
+        throw NO_ANSWER
+      })
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+      await asked
+    }
+
+    it('a push asked for meanwhile sends the change at once, as if nothing had been tried', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+
+      await askedMeanwhile()
+
+      expect(api.pushedIds()).toEqual([queued.id])
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('and when that one gets no answer either, the change waits out a backoff as always', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      api.failNextPushWith(NO_ANSWER)
+
+      await askedMeanwhile()
+
+      expect(api.pushedIds()).toEqual([queued.id])
+      expect(await db.outbox.get(queued.id)).toMatchObject({
+        state: 'pending',
+        attempts: 1,
+        nextAttemptAt: '2026-11-07T12:00:01.000Z',
+      })
+    })
+
+    it('a push asked for right after the change was put back still sends it', async () => {
+      await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      api.failNextPullWith(NO_ANSWER)
+      api.failNextPushWith(NO_ANSWER)
+      const putBack = outbox.putBack.bind(outbox)
+      let asked: Promise<void> | undefined
+      vi.spyOn(outbox, 'putBack').mockImplementationOnce(async (id) => {
+        await putBack(id)
+        asked = sync.push()
+      })
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+      await asked
+
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('a later push that gets no answer waits out its backoff again', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      api.failNextPullWith(NO_ANSWER)
+      api.failNextPushWith(NO_ANSWER)
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+      api.failNextPushWith(NO_ANSWER)
+
+      await sync.push()
+
+      expect(await db.outbox.get(queued.id)).toMatchObject({ attempts: 1 })
+    })
+
+    it('what a crash left half sent goes back to the queue before that push', async () => {
+      const caught = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      await outbox.markSyncing(caught.id)
+      api.failNextPullWith(NO_ANSWER)
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+
+      expect(api.pushedIds()).toEqual([caught.id])
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('offline nothing is sent', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      window.dispatchEvent(new Event('offline'))
+      api.failNextPullWith(NO_ANSWER)
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+
+      expect(api.pushedIds()).toEqual([])
+      expect(await db.outbox.get(queued.id)).toEqual(queued)
+    })
+
+    it('nothing is sent from a device that belongs to another account', async () => {
+      const queued = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      await meta.set(META_DEVICE_USER, 'somebody-else')
+      api.failNextPullWith(NO_ANSWER)
+
+      await expect(sync.syncNow()).rejects.toBe(NO_ANSWER)
+      await sync.push()
+
+      expect(api.pushedIds()).toEqual([])
+      expect(await db.outbox.get(queued.id)).toEqual(queued)
+    })
   })
 
   it('start puts interrupted mutations back and syncs', async () => {
@@ -1183,6 +1318,105 @@ describe('SyncService', () => {
       expect((await db.outbox.toArray()).map((entry) => entry.id).sort()).toEqual(kept.sort())
     })
 
+    it('an accepted deletion of an event takes the stuck changes of its legs and seats along, and no others', async () => {
+      const content = TestBed.inject(TripContentStore)
+      vi.spyOn(sync, 'requestPush').mockImplementation(() => undefined)
+      const kept: string[] = []
+      for (const [leg, eventId] of [
+        ['g1', 'e1'],
+        ['g2', 'e2'],
+      ]) {
+        await db.events.put(toEventRecord(blankEvent({ id: eventId, tripId: 't1' })))
+        await db.segments.put(toSegmentRecord(blankSegment({ id: leg, tripId: 't1', eventId })))
+        await db.seats.put(
+          toSeatRecord(blankSeat({ id: `s-${leg}`, tripId: 't1', segmentId: leg }))
+        )
+        const stuck = await outbox.enqueueMutation(db, 't1', {
+          entity: 'segment',
+          op: 'upsert',
+          id: leg,
+          changes: { carrier: 'Demo Air' },
+          changedAt: clock.now,
+        })
+        await db.outbox.update(stuck.id, {
+          attempts: 5,
+          nextAttemptAt: '2026-11-07T12:01:00.000Z',
+        })
+        // Held back by its leg.
+        const held = await outbox.enqueueMutation(db, 't1', {
+          entity: 'seat',
+          op: 'upsert',
+          id: `s-${leg}`,
+          changes: { segmentId: leg, seat: '1A' },
+          changedAt: clock.now,
+        })
+        if (eventId === 'e2') kept.push(stuck.id, held.id)
+      }
+      clock.advance(1)
+      await content.remove({ tripId: 't1', entity: 'event', id: 'e1' })
+      const deletion = (await db.outbox.toArray()).find((entry) => entry.kind === 'event.delete')!
+
+      await sync.push()
+
+      expect(api.pushedIds()).toEqual([deletion.id])
+      expect((await db.outbox.toArray()).map((entry) => entry.id).sort()).toEqual(kept.sort())
+    })
+
+    it('a deletion the server refuses drops no change of the legs', async () => {
+      const content = TestBed.inject(TripContentStore)
+      vi.spyOn(sync, 'requestPush').mockImplementation(() => undefined)
+      await db.events.put(toEventRecord(blankEvent({ id: 'e1', tripId: 't1' })))
+      await db.segments.put(
+        toSegmentRecord(blankSegment({ id: 'g1', tripId: 't1', eventId: 'e1' }))
+      )
+      const stuck = await outbox.enqueueMutation(db, 't1', {
+        entity: 'segment',
+        op: 'upsert',
+        id: 'g1',
+        changes: { carrier: 'Demo Air' },
+        changedAt: clock.now,
+      })
+      await db.outbox.update(stuck.id, { attempts: 5, nextAttemptAt: '2026-11-07T12:01:00.000Z' })
+      clock.advance(1)
+      await content.remove({ tripId: 't1', entity: 'event', id: 'e1' })
+      const deletion = (await db.outbox.toArray()).find((entry) => entry.kind === 'event.delete')!
+      api.rejectNext(deletion.id, 'No')
+
+      await sync.push()
+
+      expect(await db.outbox.get(stuck.id)).toMatchObject({ state: 'pending' })
+      expect(await db.outbox.get(deletion.id)).toMatchObject({ state: 'failed' })
+    })
+
+    it('a refused creation asked for again while the deletion of its row travels never goes after it', async () => {
+      const creation = await outbox.enqueueMutation(db, 't1', edit({ title: 'Mine' }))
+      await outbox.markSyncing(creation.id)
+      await outbox.reject(creation.id, 'Too old')
+      clock.advance(1)
+      const deletion = await outbox.enqueueMutation(db, 't1', { ...edit({}), op: 'delete' })
+      const push = api.push.bind(api)
+      vi.spyOn(api, 'push').mockImplementationOnce(async (entries) => {
+        await outbox.retry(creation.id)
+        return push(entries)
+      })
+
+      await sync.push()
+
+      expect(api.pushedIds()).toEqual([deletion.id])
+      expect(await db.outbox.count()).toBe(0)
+    })
+
+    it('an accepted deletion leaves no row on the device and shows no notice', async () => {
+      await db.tasks.put(TASK)
+      await outbox.enqueueMutation(db, 't1', { ...edit({}), op: 'delete' })
+
+      await sync.push()
+
+      expect(await db.tasks.get('k1')).toBeUndefined()
+      expect(await db.outbox.count()).toBe(0)
+      expect(notifier.conflicts).toBe(0)
+    })
+
     it('a push asked for at any moment while another ends still sends its change', async () => {
       for (let turns = 0; turns < 40; turns += 1) {
         await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
@@ -1417,6 +1651,36 @@ describe('SyncService and the session', () => {
       await vi.waitFor(() => expect(url()).toBe('/login?returnUrl=%2Ftrips'))
       expect(api.pushedIds()).toEqual([])
       expect(await db.outbox.get(queued.id)).toMatchObject({ state: 'pending', attempts: 0 })
+    })
+
+    it('on a pull whose session a newer one replaced meanwhile: that sync sends nothing', async () => {
+      await signedInAndIdle()
+      const queued = await outbox.enqueue(TOGGLE)
+      vi.spyOn(api, 'pull').mockImplementationOnce(async () => {
+        await session.expire('/trips')
+        await signIn()
+        throw UNAUTHORIZED
+      })
+
+      await expect(sync.syncNow()).rejects.toBe(UNAUTHORIZED)
+
+      expect(api.pushedIds()).toEqual([])
+      expect(await db.outbox.get(queued.id)).toEqual(queued)
+    })
+
+    it('a pull that fails while the session ends is followed by no push', async () => {
+      await signedInAndIdle()
+      const queued = await outbox.enqueue(TOGGLE)
+      const noAnswer = new TypeError('Failed to fetch')
+      vi.spyOn(api, 'pull').mockImplementationOnce(async () => {
+        await session.expire('/trips')
+        throw noAnswer
+      })
+
+      await expect(sync.syncNow()).rejects.toBe(noAnswer)
+
+      expect(api.pushedIds()).toEqual([])
+      expect(await db.outbox.get(queued.id)).toEqual(queued)
     })
 
     it('on a push refused for its stale CSRF token, as an expired session is: the pull that renews it asks', async () => {
