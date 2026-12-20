@@ -5,6 +5,7 @@ import { errors as vineErrors } from '@vinejs/vine'
 import type { HttpContext } from '@adonisjs/core/http'
 import type {
   ApiEnvelope,
+  DeletedTrip,
   Trip as TripWire,
   TripListItem,
   TripMember as TripMemberWire,
@@ -19,6 +20,7 @@ import { TripSnapshot } from '#services/trip_snapshot'
 import { ApiException } from '#exceptions/api_exception'
 import { isUniqueViolation } from '#exceptions/unique_violation'
 import { tripPurgeDate } from '#domain/trip_lifecycle'
+import { toDeletedTripWire } from '#transformers/deleted_trip_wire'
 import { toTripListItem, toTripWire } from '#transformers/trip_wire'
 import { toTripMemberWire } from '#transformers/trip_member_wire'
 import { createTripValidator } from '#validators/trip'
@@ -42,6 +44,13 @@ export default class TripsController {
     return {
       data: memberships.map((m) => toTripListItem(m.trip, m.role, counts.get(m.tripId) ?? 1)),
     }
+  }
+
+  /** Deleted trips the person owns and can still restore, newest deletion first. */
+  async deleted(ctx: HttpContext): Promise<ApiEnvelope<DeletedTrip[]>> {
+    const user = ctx.auth.use('web').getUserOrFail()
+    const trips = await this.memberships.restorableTripsOf(user, this.clock.now())
+    return { data: trips.map(toDeletedTripWire) }
   }
 
   /**
@@ -107,23 +116,26 @@ export default class TripsController {
    * Brings the trip back. Its live memberships are re-stamped in the same
    * transaction: their clients dropped the trip while it was deleted, and a
    * membership newer than a pull cursor makes the next pull deliver the
-   * whole trip again (see `SyncPull`).
+   * whole trip again (see `SyncPull`). The trip is locked and read again
+   * first: a purge of it in progress finishes, and then the answer is 404.
    */
   async restore(ctx: HttpContext): Promise<ApiEnvelope<TripWire>> {
-    await db.transaction(async (trx) => {
-      ctx.trip.useTransaction(trx)
-      ctx.trip.deletedAt = null
-      ctx.trip.purgeAfter = null
-      ctx.trip.updatedBy = ctx.membership.userId
-      await ctx.trip.save()
+    const restored = await db.transaction(async (trx) => {
+      const trip = await Trip.query({ client: trx }).where('id', ctx.trip.id).forUpdate().first()
+      if (!trip) throw new ApiException('E_ROW_NOT_FOUND')
+      trip.deletedAt = null
+      trip.purgeAfter = null
+      trip.updatedBy = ctx.membership.userId
+      await trip.save()
       // A no-op assignment still fires the `sync_stamp()` trigger.
       await trx
         .from('trip_members')
-        .where('trip_id', ctx.trip.id)
+        .where('trip_id', trip.id)
         .whereNull('deleted_at')
         .update({ joined_at: trx.raw('joined_at') })
+      return trip
     })
-    return { data: toTripWire(ctx.trip) }
+    return { data: toTripWire(restored) }
   }
 
   /**

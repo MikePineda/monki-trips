@@ -1,6 +1,10 @@
-import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import db from '@adonisjs/lucid/services/db'
+import type { QueryClientContract, TransactionClientContract } from '@adonisjs/lucid/types/database'
+import type { TripMemberRole } from '@monkitrips/shared'
+import Trip from '#models/trip'
 import TripMember from '#models/trip_member'
 import type User from '#models/user'
+import type { OwnedMembership } from '#domain/account_deletion'
 
 /**
  * Queries over who belongs to which trip. Everything tenant-scoped starts
@@ -75,5 +79,47 @@ export class TripMembership {
         return [row.tripId, Number(count)]
       })
     )
+  }
+
+  /**
+   * The account's live memberships, in live and deleted trips alike, each
+   * with how many other people are live members. This query is the one
+   * definition of "other member" the account deletion rules use: a
+   * soft-deleted membership is not a member.
+   */
+  async ownershipOf(
+    userId: string,
+    client: QueryClientContract | TransactionClientContract = db.connection()
+  ): Promise<OwnedMembership[]> {
+    const { rows } = await client.rawQuery<{
+      rows: { trip_id: string; role: TripMemberRole; others: string }[]
+    }>(
+      `select mine.trip_id, mine.role,
+              (select count(*) from trip_members other
+               where other.trip_id = mine.trip_id
+                 and other.user_id <> mine.user_id
+                 and other.deleted_at is null) as others
+       from trip_members mine
+       where mine.user_id = ? and mine.deleted_at is null
+       order by mine.joined_at desc, mine.trip_id`,
+      [userId]
+    )
+    return rows.map((row) => ({
+      tripId: row.trip_id,
+      role: row.role,
+      otherMemberCount: Number(row.others),
+    }))
+  }
+
+  /** Deleted trips the person owns and can still restore at `now`, newest deletion first. */
+  async restorableTripsOf(user: User, now: Date): Promise<Trip[]> {
+    return Trip.query()
+      .whereNotNull('deleted_at')
+      .where('purge_after', '>', now)
+      .whereHas('members', (members) =>
+        members.where('user_id', user.id).where('role', 'owner').whereNull('deleted_at')
+      )
+      .orderBy('deleted_at', 'desc')
+      .orderBy('id')
   }
 }

@@ -385,6 +385,19 @@ export interface Registry {
       rawResponse: ExtractRawResponse<Awaited<ReturnType<import('#controllers/trips_controller').default['store']>>> | { status: 422; response: { errors: SimpleError[] } }
     }
   }
+  'trips.deleted': {
+    methods: ["GET","HEAD"]
+    pattern: '/api/v1/trips/deleted'
+    types: {
+      body: {}
+      paramsTuple: []
+      params: {}
+      query: {}
+      response: ExtractResponse<Awaited<ReturnType<import('#controllers/trips_controller').default['deleted']>>>
+      errorResponse: ExtractErrorResponse<Awaited<ReturnType<import('#controllers/trips_controller').default['deleted']>>>
+      rawResponse: ExtractRawResponse<Awaited<ReturnType<import('#controllers/trips_controller').default['deleted']>>>
+    }
+  }
   'trips.import': {
     methods: ["POST"]
     pattern: '/api/v1/trips/import'

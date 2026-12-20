@@ -110,6 +110,8 @@ router
           .group(() => {
             router.get('trips', [controllers.Trips, 'index']).as('trips.index')
             router.post('trips', [controllers.Trips, 'store']).as('trips.store')
+            // Before any trips/:tripId route, so "deleted" is never read as an id.
+            router.get('trips/deleted', [controllers.Trips, 'deleted']).as('trips.deleted')
             // A trip JSON v1 file always becomes a new trip of the caller (no :tripId).
             router.post('trips/import', [controllers.TripJson, 'import']).as('trips.import')
 

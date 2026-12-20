@@ -34,6 +34,7 @@ export type ScannedRoutes = {
     'invitations.accept': { paramsTuple: [ParamValue]; params: {'token': ParamValue} }
     'trips.index': { paramsTuple?: []; params?: {} }
     'trips.store': { paramsTuple?: []; params?: {} }
+    'trips.deleted': { paramsTuple?: []; params?: {} }
     'trips.import': { paramsTuple?: []; params?: {} }
     'sync.pull': { paramsTuple?: []; params?: {} }
     'sync.push': { paramsTuple?: []; params?: {} }
@@ -88,6 +89,7 @@ export type ScannedRoutes = {
     'me.notificationSettings.show': { paramsTuple?: []; params?: {} }
     'me.reminders.upcoming': { paramsTuple?: []; params?: {} }
     'trips.index': { paramsTuple?: []; params?: {} }
+    'trips.deleted': { paramsTuple?: []; params?: {} }
     'sync.pull': { paramsTuple?: []; params?: {} }
     'fx.rates': { paramsTuple?: []; params?: {} }
     'trips.snapshot': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }
@@ -120,6 +122,7 @@ export type ScannedRoutes = {
     'me.notificationSettings.show': { paramsTuple?: []; params?: {} }
     'me.reminders.upcoming': { paramsTuple?: []; params?: {} }
     'trips.index': { paramsTuple?: []; params?: {} }
+    'trips.deleted': { paramsTuple?: []; params?: {} }
     'sync.pull': { paramsTuple?: []; params?: {} }
     'fx.rates': { paramsTuple?: []; params?: {} }
     'trips.snapshot': { paramsTuple: [ParamValue]; params: {'tripId': ParamValue} }

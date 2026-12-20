@@ -182,6 +182,12 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"trips"]],
     types: placeholder as Registry['trips.store']['types'],
   },
+  'trips.deleted': {
+    methods: ["GET","HEAD"],
+    pattern: '/api/v1/trips/deleted',
+    tokens: [[0,"api"],[0,"v1"],[0,"trips"],[0,"deleted"]],
+    types: placeholder as Registry['trips.deleted']['types'],
+  },
   'trips.import': {
     methods: ["POST"],
     pattern: '/api/v1/trips/import',
