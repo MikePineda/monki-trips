@@ -27,7 +27,13 @@ export interface TripContentSnapshotLike {
     lat: number | null
     lng: number | null
   }[]
-  events: { id: string; kind: string; title: string; startsOn: string | null }[]
+  events: {
+    id: string
+    kind: string
+    title: string
+    startsOn: string | null
+    startsLocal: string | null
+  }[]
   budgetCategories: { id: string; key: string | null; budgetMinor: number | null }[]
   travellers: { id: string; userId: string | null; displayName: string }[]
   expenses: {

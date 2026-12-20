@@ -4,6 +4,7 @@ import { soloAccount, type E2eAccount } from '../accounts.ts'
 import { ApiSession } from '../api-session.ts'
 import { mockAssistantConversation } from '../assistant-mock.ts'
 import { expect, test } from '../fixtures.ts'
+import { openPendingSheet, refuseEventChange } from '../refused-change.ts'
 import { seedTodayTrip } from '../today-trip.ts'
 import { signIn } from '../sign-in.ts'
 
@@ -241,6 +242,14 @@ function signedInScreens(t: Arranged): Screen[] {
     {
       name: 'styleguide',
       open: go('/styleguide', (p) => p.getByTestId('styleguide.components')),
+    },
+    {
+      // Last: the refused change stays on the device and in every header after it.
+      name: 'pending sheet',
+      open: async (page) => {
+        await refuseEventChange(page, t.tripId, t.eventId)
+        await visible((await openPendingSheet(page)).getByTestId('pending.item'))
+      },
     },
   ]
 }
@@ -570,7 +579,12 @@ test.describe('QA-1 accessibility audit of every screen', () => {
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await signIn(page, owner)
+    await refuseEventChange(page, arranged.tripId, arranged.eventId)
     const openers = [
+      {
+        path: `/t/${arranged.tripId}/today`,
+        opener: page.getByTestId('shell.connection.resolve'),
+      },
       { path: `/t/${arranged.tripId}/money`, opener: page.getByTestId('shell.fab') },
       { path: `/t/${arranged.tripId}/plan`, opener: page.getByTestId('plan.event').first() },
     ]
