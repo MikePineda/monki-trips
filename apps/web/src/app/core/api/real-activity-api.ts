@@ -1,60 +1,23 @@
-import type { ApiEnvelope } from '@monkitrips/shared'
-import type { ActivityApi, ActivityPage, TripActivityEntry } from './activity-api'
-import { ApiFailure, toApiFailure } from './api-failure'
-
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
-
-/** Builds the feed URL of a trip, with the cursor when there is one. */
-export function activityPath(tripId: string, cursor: string | null): string {
-  const path = `/api/v1/trips/${encodeURIComponent(tripId)}/activity`
-  return cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path
-}
+import type { ActivityApi, ActivityPage } from './activity-api'
+import type { ApiClientLoader } from './api'
+import { apiCall } from './api-failure'
 
 /**
- * `ActivityApi` over `fetch`: the route is not in the API's Tuyau registry
- * yet, so this client follows the contract by hand (same origin, the
- * session cookie, `Accept-Language` from the document) and maps every
- * failure like the typed client does. It becomes a one-line
- * `api.request('trips.activity', ...)` once the route lands.
+ * `ActivityApi` over the typed client: `GET /trips/:tripId/activity?cursor=`.
+ * A server from before the route answers 404 `E_ROUTE_NOT_FOUND`, which the
+ * screen explains next to the lines the device saved.
  */
 export class RealActivityApi implements ActivityApi {
-  constructor(
-    private readonly fetchImpl: () => FetchLike,
-    private readonly language: () => string | undefined
-  ) {}
+  constructor(private readonly client: ApiClientLoader) {}
 
   async page(tripId: string, cursor: string | null): Promise<ActivityPage> {
-    const headers: Record<string, string> = { Accept: 'application/json' }
-    const language = this.language()
-    if (language) {
-      headers['Accept-Language'] = language
-    }
-    let response: Response
-    try {
-      response = await this.fetchImpl()(activityPath(tripId, cursor), {
-        credentials: 'same-origin',
-        headers,
+    const api = await this.client()
+    const { data, metadata } = await apiCall(() =>
+      api.request('trips.activity', {
+        params: { tripId },
+        query: cursor === null ? {} : { cursor },
       })
-    } catch (error) {
-      throw new ApiFailure({
-        kind: 'network',
-        message: error instanceof Error ? error.message : 'Network error',
-      })
-    }
-    const body: unknown = await response.json().catch(() => null)
-    if (!response.ok) {
-      throw toApiFailure({
-        kind: 'http',
-        status: response.status,
-        response: body,
-        rawResponse: { headers: response.headers },
-        message: `Request failed with status ${response.status}`,
-      })
-    }
-    const envelope = body as ApiEnvelope<TripActivityEntry[], { nextCursor?: string | null }>
-    return {
-      entries: Array.isArray(envelope?.data) ? envelope.data : [],
-      nextCursor: envelope?.metadata?.nextCursor ?? null,
-    }
+    )
+    return { entries: data, nextCursor: metadata.nextCursor }
   }
 }

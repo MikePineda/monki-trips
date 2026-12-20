@@ -362,6 +362,12 @@ const routes = {
     tokens: [[0,"api"],[0,"v1"],[0,"trips"],[1,"tripId"],[0,"ai"],[0,"actions"],[1,"id"],[0,"revise"]],
     types: placeholder as Registry['trips.ai.actions.revise']['types'],
   },
+  'trips.activity': {
+    methods: ["GET","HEAD"],
+    pattern: '/api/v1/trips/:tripId/activity',
+    tokens: [[0,"api"],[0,"v1"],[0,"trips"],[1,"tripId"],[0,"activity"]],
+    types: placeholder as Registry['trips.activity']['types'],
+  },
   'trips.members.index': {
     methods: ["GET","HEAD"],
     pattern: '/api/v1/trips/:tripId/members',

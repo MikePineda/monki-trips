@@ -1,6 +1,8 @@
 import { test } from '@japa/runner'
 import db from '@adonisjs/lucid/services/db'
 import {
+  ACTIVITY_ACTIONS,
+  ACTIVITY_VIAS,
   BUDGET_MODES,
   DOCUMENT_KINDS,
   EVENT_KINDS,
@@ -192,6 +194,8 @@ test.group('Schema', () => {
       { table: 'tasks', column: 'origin', values: TASK_ORIGINS },
       { table: 'expenses', column: 'fx_source', values: FX_SOURCES },
       { table: 'expenses', column: 'kind', values: EXPENSE_KINDS },
+      { table: 'trip_activity', column: 'action', values: ACTIVITY_ACTIONS },
+      { table: 'trip_activity', column: 'via', values: ACTIVITY_VIAS },
     ])
     .run(async ({ assert }, { table, column, values }) => {
       const owner = await insertUser()
@@ -233,6 +237,12 @@ test.group('Schema', () => {
           fx_rate: '1',
           base_amount_minor: 100,
           spent_on: '2027-01-21',
+        }),
+        trip_activity: () => ({
+          trip_id: tripId,
+          entity: 'task',
+          entity_id: tripId,
+          action: 'created',
         }),
       }
       for (const value of values) {

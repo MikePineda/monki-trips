@@ -43,7 +43,8 @@
       "quietHoursDistinct": "Quiet hours need a start and an end that differ",
       "amount": "{field} must be an amount the currency can hold",
       "currency": "{field} must be an ISO 4217 currency",
-      "range": "{field} must point at one of the legs"
+      "range": "{field} must point at one of the legs",
+      "cursor": "{field} must be one the server returned"
     },
     "fields": {
       "email": "e-mail",

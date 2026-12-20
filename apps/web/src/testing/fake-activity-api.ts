@@ -1,4 +1,5 @@
-import type { ActivityApi, ActivityPage, TripActivityEntry } from '../app/core/api/activity-api'
+import type { TripActivityEntry } from '@monkitrips/shared'
+import type { ActivityApi, ActivityPage } from '../app/core/api/activity-api'
 import { FakeApi } from './fake-api'
 
 /** A synthetic feed line. */
@@ -12,6 +13,7 @@ export function fakeActivityEntry(overrides: Partial<TripActivityEntry> = {}): T
     entityId: 'task-1',
     action: 'updated',
     fields: ['doneAt'],
+    via: 'app',
     createdAt: '2026-11-07T11:30:00.000Z',
     ...overrides,
   }

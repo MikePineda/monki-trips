@@ -99,6 +99,7 @@ export interface ApiDefinition {
         revise: typeof routes['trips.ai.actions.revise']
       }
     }
+    activity: typeof routes['trips.activity']
     members: {
       index: typeof routes['trips.members.index']
       destroy: typeof routes['trips.members.destroy']

@@ -9,7 +9,7 @@ const partner = partnerAccount()
 const TOKEN_IN_TEXT = /invite\/[A-Za-z0-9_-]{20,}/
 
 test.describe('J11 invitation', () => {
-  test('the owner invites by link, the partner accepts, ownership moves and the feed is honest', async ({
+  test("the owner invites by link, the partner accepts, ownership moves and the feed shows both members' changes", async ({
     browser,
     page,
   }) => {
@@ -144,14 +144,26 @@ test.describe('J11 invitation', () => {
       await expect(newOwnerPage.getByTestId('trip.members.inviteSection')).toBeVisible()
       await expect(newOwnerPage.getByTestId('trip.members.leave')).toHaveCount(0)
 
-      // The activity feed: this API has no `GET /trips/:tripId/activity` yet (docs/BACKLOG.md),
-      // so the page says so instead of pretending; the two changes above will show once it does.
+      // The former owner's traveller reached this device; the partner adds one too.
+      await expect(newOwnerPage.getByTestId('trip.members.traveller')).toHaveCount(3)
+      const pushed = newOwnerPage.waitForResponse((response) =>
+        response.url().endsWith('/api/v1/sync/push')
+      )
+      await newOwnerPage.getByTestId('trip.members.addTraveller').click()
+      const travellerSheet = newOwnerPage.getByRole('dialog')
+      await travellerSheet.getByTestId('trip.members.travellerName').fill('Second little one')
+      await travellerSheet.getByTestId('trip.members.travellerSave').click()
+      expect((await pushed).status()).toBe(200)
+
+      // The activity feed shows both members' changes, newest first, without the names they typed.
       await newOwnerPage.goto(`${tripPath}/more/activity`)
       await expect(newOwnerPage.getByTestId('trip.activity.title')).toHaveText('Activity')
-      await expect(newOwnerPage.getByTestId('trip.activity.error')).toHaveText(
-        'This server does not serve the activity feed yet.'
-      )
-      await expect(newOwnerPage.getByTestId('trip.activity.empty')).toBeVisible()
+      const lines = newOwnerPage.getByTestId('trip.activity.item')
+      await expect(lines).toHaveCount(2)
+      await expect(lines.nth(0)).toContainText('You added a traveller')
+      await expect(lines.nth(1)).toContainText('Owner added a traveller')
+      await expect(newOwnerPage.getByTestId('trip.activity.list')).not.toContainText('ittle one')
+      await expect(newOwnerPage.getByTestId('trip.activity.error')).toHaveCount(0)
       expect(await newOwnerPage.locator('body').innerText()).not.toMatch(RAW_KEY)
     } finally {
       await ownerContext.close()

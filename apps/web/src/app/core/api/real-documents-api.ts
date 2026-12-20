@@ -1,7 +1,7 @@
 import type { ApiEnvelope, TripDocumentRow } from '@monkitrips/shared'
 import { ApiFailure, toApiFailure } from './api-failure'
 import type { DocumentsApi, UploadDocumentInput } from './documents-api'
-import type { FetchLike } from './real-activity-api'
+import type { FetchLike } from './fetch-like'
 
 export interface RealDocumentsApiOptions {
   fetch: () => FetchLike
