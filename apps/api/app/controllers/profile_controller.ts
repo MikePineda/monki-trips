@@ -1,11 +1,13 @@
 import { DateTime } from 'luxon'
 import { inject } from '@adonisjs/core'
 import type { HttpContext } from '@adonisjs/core/http'
+import db from '@adonisjs/lucid/services/db'
 import type {
   AccountExport as AccountExportWire,
   ApiEnvelope,
   UserProfile,
 } from '@monkitrips/shared'
+import User from '#models/user'
 import { Clock } from '#services/clock'
 import { AccountExport } from '#services/account_export'
 import { TripMembership } from '#services/trip_membership'
@@ -65,14 +67,10 @@ export default class ProfileController {
     const { password } = await ctx.request.validateUsing(deleteAccountValidator)
     if (!(await user.verifyPassword(password))) throw new ApiException('E_INVALID_PASSWORD')
 
-    const memberships = await this.memberships.tripsOf(user)
-    const counts = await this.memberships.memberCounts(memberships.map((m) => m.tripId))
-    const blocking = soleOwnedSharedTrips(
-      memberships.map((m) => ({
-        tripId: m.tripId,
-        role: m.role,
-        otherMemberCount: (counts.get(m.tripId) ?? 1) - 1,
-      }))
+    const liveTrips = await this.memberships.tripsOf(user)
+    const owned = await this.memberships.ownershipOf(user.id)
+    const blocking = soleOwnedSharedTrips(owned).filter((tripId) =>
+      liveTrips.some((membership) => membership.tripId === tripId)
     )
     if (blocking.length > 0) {
       throw new ApiException('E_SOLE_OWNER_OF_SHARED_TRIPS', { tripIds: blocking })
@@ -84,12 +82,21 @@ export default class ProfileController {
     return ctx.response.noContent()
   }
 
-  /** Cancels a scheduled deletion (the person signed in again during the grace period). */
+  /**
+   * Cancels a scheduled deletion (the person signed in again during the
+   * grace period). The row is locked and read again: a purge of this account
+   * in progress finishes first, and then there is no account to keep (401).
+   */
   async restore(ctx: HttpContext): Promise<ApiEnvelope<UserProfile>> {
-    const user = ctx.auth.use('web').getUserOrFail()
-    if (!user.deletionScheduledAt) throw new ApiException('E_DELETION_NOT_SCHEDULED')
-    user.deletionScheduledAt = null
-    await user.save()
+    const { id } = ctx.auth.use('web').getUserOrFail()
+    const user = await db.transaction(async (trx) => {
+      const fresh = await User.query({ client: trx }).where('id', id).forUpdate().first()
+      if (!fresh) throw new ApiException('E_UNAUTHORIZED')
+      if (!fresh.deletionScheduledAt) throw new ApiException('E_DELETION_NOT_SCHEDULED')
+      fresh.deletionScheduledAt = null
+      await fresh.save()
+      return fresh
+    })
     return { data: toUserProfile(user) }
   }
 }

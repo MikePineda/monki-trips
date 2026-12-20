@@ -193,6 +193,16 @@ test.group('Environment schema', () => {
     assert.throws(() => validateEnv({ ...REQUIRED, SCHEDULER: 'sometimes' }), /SCHEDULER/)
   })
 
+  test('the data purge is off unless it is switched on by name', ({ assert }) => {
+    assert.isUndefined(validateEnv(REQUIRED).DATA_PURGE)
+    assert.isUndefined(validateEnv({ ...REQUIRED, DATA_PURGE: '' }).DATA_PURGE)
+    assert.equal(validateEnv({ ...REQUIRED, DATA_PURGE: 'report' }).DATA_PURGE, 'report')
+    assert.equal(validateEnv({ ...REQUIRED, DATA_PURGE: 'on' }).DATA_PURGE, 'on')
+    for (const value of ['true', 'ON', 'yes', 'off']) {
+      assert.throws(() => validateEnv({ ...REQUIRED, DATA_PURGE: value }), /DATA_PURGE/)
+    }
+  })
+
   test('a dependent-variable error never echoes a secret value', ({ assert }) => {
     try {
       validateEnv({ ...REQUIRED, DRIVE_DISK: 's3', S3_KEY: 'very-secret-key-value' })

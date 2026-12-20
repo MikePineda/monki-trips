@@ -25,3 +25,14 @@ export function soleOwnedSharedTrips(memberships: OwnedMembership[]): string[] {
     .filter((membership) => membership.role === 'owner' && membership.otherMemberCount > 0)
     .map((membership) => membership.tripId)
 }
+
+/**
+ * Trips that go with the account: the person owns them and nobody else is a
+ * live member. `soleOwnedSharedTrips` and this one read the same
+ * `otherMemberCount`, so a trip is never in both lists.
+ */
+export function soloTrips(memberships: OwnedMembership[]): string[] {
+  return memberships
+    .filter((membership) => membership.role === 'owner' && membership.otherMemberCount === 0)
+    .map((membership) => membership.tripId)
+}

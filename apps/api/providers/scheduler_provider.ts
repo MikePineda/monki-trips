@@ -2,6 +2,7 @@ import type { ApplicationService } from '@adonisjs/core/types'
 import { shouldStartScheduler } from '#domain/scheduler_slot'
 import { Clock } from '#services/clock'
 import { JobClaim } from '#services/scheduler/job_claim'
+import { DataPurgeJob } from '#services/scheduler/data_purge_job'
 import { PushPruneJob } from '#services/scheduler/push_prune_job'
 import { PushRemindersJob } from '#services/scheduler/push_reminders_job'
 import { Scheduler } from '#services/scheduler/scheduler'
@@ -18,8 +19,10 @@ export default class SchedulerProvider {
     this.app.container.singleton(Scheduler, async () => {
       const logger = await this.app.container.make('logger')
       const scheduler = new Scheduler(new JobClaim(), await this.app.container.make(Clock), logger)
-      scheduler.register(new PushPruneJob(logger))
+      scheduler.register(await this.app.container.make(PushPruneJob))
       scheduler.register(await this.app.container.make(PushRemindersJob))
+      // Last: jobs run one after the other, and reminders must not wait for a purge.
+      scheduler.register(await this.app.container.make(DataPurgeJob))
       return scheduler
     })
   }

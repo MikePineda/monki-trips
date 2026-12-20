@@ -82,6 +82,9 @@ export const envSchema = {
   // In-process scheduler: on (default) | off
   SCHEDULER: Env.schema.enum.optional(['on', 'off'] as const),
 
+  // Permanent deletion of expired data: report (default, counts only) | on
+  DATA_PURGE: Env.schema.enum.optional(['report', 'on'] as const),
+
   // Deploy-time bootstrap (read by docker/entrypoint.mjs and the bootstrap seeder)
   MIGRATE_ON_START: Env.schema.boolean.optional(),
   SEED_USERS: Env.schema.boolean.optional(),
