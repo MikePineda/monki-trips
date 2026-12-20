@@ -9,10 +9,13 @@ import { RAW_KEY, signIn } from '../sign-in.ts'
  * J21: the server refuses a change made on the device and the person
  * resolves it from the header. The refusal is the server's own: the event
  * moves to a local time the clocks skipped, which the form does not check
- * (e2e/refused-change.ts). Opened, fixed and retried it is accepted;
- * discarded, the server's version shows again.
+ * (e2e/refused-change.ts). Opened, the time is fixed and accepted on its
+ * own; what else that save carried (the notes) is still refused and only
+ * Retry takes it to the server. Discarded, the server's version shows again.
  */
 test.use({ serviceWorkers: 'block' })
+
+const NOTES = 'Bring a torch'
 
 test.describe('J21 changes the server refuses', () => {
   // Both tests start by wiping the account's trips: run them one after the other.
@@ -51,12 +54,13 @@ test.describe('J21 changes the server refuses', () => {
     }
   })
 
-  /** The start the server holds, to the minute. */
-  async function serverStart(): Promise<string | undefined> {
+  /** What the server holds of the event: its start, to the minute, and its notes. */
+  async function onServer(): Promise<{ start: string | undefined; notes: string | null }> {
     const api = await ApiSession.signIn(solo)
     try {
       const { events } = await api.snapshot(tripId)
-      return events.find((event) => event.id === eventId)?.startsLocal?.slice(0, 16)
+      const event = events.find((row) => row.id === eventId)
+      return { start: event?.startsLocal?.slice(0, 16), notes: event?.notes ?? null }
     } finally {
       await api.dispose()
     }
@@ -64,9 +68,9 @@ test.describe('J21 changes the server refuses', () => {
 
   test('a refused change is opened, fixed, retried and accepted', async ({ page }) => {
     await signIn(page, solo)
-    await refuseEventChange(page, tripId, eventId)
+    await refuseEventChange(page, tripId, eventId, NOTES)
     await expect(page.getByTestId('shell.connection')).toContainText('1 change needs attention')
-    expect(await serverStart()).toBe('2027-03-27T21:00')
+    expect(await onServer()).toEqual({ start: '2027-03-27T21:00', notes: null })
 
     let sheet = await openPendingSheet(page)
     const item = sheet.getByTestId('pending.item')
@@ -85,17 +89,21 @@ test.describe('J21 changes the server refuses', () => {
     await page.getByRole('dialog').getByTestId('events.detail.edit').click()
     const form = page.getByRole('dialog')
     await expect(form.getByTestId('events.form.startTime')).toHaveValue(SKIPPED_TIME.time)
+    await expect(form.getByTestId('events.form.notes')).toHaveValue(NOTES)
     await form.getByTestId('events.form.startTime').fill('03:30')
     await form.getByTestId('events.form.submit').click()
     await expect(form.getByTestId('events.form.submit')).toHaveCount(0)
 
-    // The refused change still waits for a decision; Retry sends what the event says now.
+    // The fix went on its own; the notes still wait for a decision, and only Retry sends them.
+    await expect
+      .poll(onServer, { timeout: 15_000 })
+      .toEqual({ start: '2027-03-28T03:30', notes: null })
     await page.goto(`/t/${tripId}/plan`)
     sheet = await openPendingSheet(page)
     await sheet.getByTestId('pending.retry').click()
     await expect(sheet).toHaveCount(0)
     await expect(page.getByTestId('shell.connection')).toHaveCount(0, { timeout: 15_000 })
-    expect(await serverStart()).toBe('2027-03-28T03:30')
+    expect(await onServer()).toEqual({ start: '2027-03-28T03:30', notes: NOTES })
     await expect(
       page.locator('[data-testid="plan.day"][data-date="2027-03-28"]').getByTestId('plan.event')
     ).toContainText('03:30')
@@ -126,6 +134,6 @@ test.describe('J21 changes the server refuses', () => {
     await expect(page.getByTestId('shell.connection')).toHaveCount(0, { timeout: 15_000 })
     await expect(serverDay.getByTestId('plan.event')).toContainText('Night walk')
     await expect(serverDay.getByTestId('plan.event')).toContainText('21:00')
-    expect(await serverStart()).toBe('2027-03-27T21:00')
+    expect(await onServer()).toEqual({ start: '2027-03-27T21:00', notes: null })
   })
 })
