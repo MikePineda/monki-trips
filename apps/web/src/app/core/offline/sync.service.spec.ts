@@ -691,4 +691,66 @@ describe('SyncService', () => {
     expect(await db.events.get('e1')).toMatchObject({ title: 'Harbour walk', syncState: 'failed' })
     await vi.waitFor(() => expect(outbox.failedCount()).toBe(1))
   })
+
+  it('a pull leaves the values of a refused change on the device until the person decides', async () => {
+    await db.tasks.put({ ...TASK, title: 'Mine', syncState: 'pending' })
+    const queued = await outbox.enqueueMutation(db, 't1', {
+      entity: 'task',
+      op: 'upsert',
+      id: 'k1',
+      changes: { title: 'Mine' },
+      changedAt: clock.now,
+    })
+    api.rejectNext(queued.id, 'Too long')
+    await sync.push()
+    api.queuePullChanges({
+      table: 'tasks',
+      row: { ...TASK, title: 'Theirs', notes: 'Added by a partner' },
+    })
+
+    await sync.pull()
+
+    expect(await db.tasks.get('k1')).toMatchObject({
+      title: 'Mine',
+      notes: 'Added by a partner',
+      syncState: 'failed',
+    })
+  })
+
+  it('a conflict on one change keeps the fields of another still waiting on the same row', async () => {
+    await db.tasks.put({ ...TASK, title: 'Mine', notes: 'Mine too', syncState: 'pending' })
+    const change = { entity: 'task', op: 'upsert', id: 'k1', changedAt: clock.now } as const
+    const title = await outbox.enqueueMutation(db, 't1', { ...change, changes: { title: 'Mine' } })
+    const notes = await outbox.enqueueMutation(db, 't1', {
+      ...change,
+      changes: { notes: 'Mine too' },
+    })
+    api.conflictNext(title.id, { table: 'tasks', row: { ...TASK, title: 'Theirs' } })
+    api.rejectNext(notes.id, 'Too long')
+
+    await sync.push()
+
+    expect(await db.tasks.get('k1')).toMatchObject({
+      title: 'Theirs',
+      notes: 'Mine too',
+      syncState: 'failed',
+    })
+  })
+
+  it('a push asked for while one is ending sends what was queued meanwhile', async () => {
+    await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+    const pull = api.pull.bind(api)
+    let late: { id: string } | undefined
+    vi.spyOn(api, 'pull').mockImplementationOnce(async (cursor) => {
+      // The outbox is already drained; the closing pull is in flight.
+      late = await outbox.enqueue({ tripId: 't1', kind: 'task.toggle', payload: {} })
+      void sync.push()
+      return pull(cursor)
+    })
+
+    await sync.push()
+
+    expect(api.pushedIds()).toContain(late?.id)
+    expect(await db.outbox.count()).toBe(0)
+  })
 })

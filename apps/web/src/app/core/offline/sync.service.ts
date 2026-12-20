@@ -10,16 +10,16 @@ import {
   signal,
   untracked,
 } from '@angular/core'
+import { applyServerChange, serverChangeTables } from './apply-server-change'
 import { CLOCK } from './clock'
 import type { MonkiTripsDb } from './db'
-import { ENTITY_TABLES, syncedEntitiesKey } from './entity-tables'
+import { syncedEntitiesKey } from './entity-tables'
 import { META_CURSOR, META_LAST_PULL_AT, META_SYNCED_ENTITIES, MetaStore } from './meta.store'
-import { outboxMutation } from './mutation'
 import { OnlineStore } from './online.store'
 import { OFFLINE_DB } from './offline-db'
 import { OutboxStore } from './outbox.store'
-import { mergePendingRow } from './pending-merge'
-import { SYNC_TABLES, type OutboxRecord, type SyncChange, type SyncTable } from './records'
+import { SYNC_TABLES, type OutboxRecord, type SyncTable } from './records'
+import { settleSyncState } from './settle-sync-state'
 import { SYNC_API, SyncCursorExpired, type SyncPushResult } from './sync-api'
 
 /** What the sync loop tells the UI; the app wires it to the toast service. */
@@ -64,6 +64,8 @@ export class SyncService {
 
   private readonly inFlight = signal(0)
   private pushing: Promise<void> | null = null
+  /** Someone asked for a push while one was running: go round once more. */
+  private pushAgain = false
   private started = false
 
   /** True while a pull or a push is in flight. */
@@ -127,10 +129,21 @@ export class SyncService {
 
   /**
    * Sends the outbox until it is empty or the network fails. A concurrent
-   * call joins the push already running instead of starting a second one.
+   * call joins the push already running instead of starting a second one;
+   * that one looks at the outbox again before it ends, so a mutation queued
+   * while it was finishing is not left behind.
    */
   push(): Promise<void> {
-    this.pushing ??= this.track(() => this.drain()).finally(() => {
+    if (this.pushing) {
+      this.pushAgain = true
+      return this.pushing
+    }
+    this.pushing = this.track(async () => {
+      do {
+        this.pushAgain = false
+        await this.drain()
+      } while (this.pushAgain)
+    }).finally(() => {
       this.pushing = null
     })
     return this.pushing
@@ -174,10 +187,9 @@ export class SyncService {
         'rw',
         [...SYNC_TABLES.map((table) => db.table(table)), db.aiConversations, db.meta, db.outbox],
         async () => {
-          const pending = await this.outbox.pendingFieldsByRow(db)
+          const unsettled = await this.outbox.unsettledByRow(db)
           for (const change of result.changes) {
-            if (await splitPending(db, change, pending)) continue
-            await apply(db, change, pending.get(change.row.id))
+            await applyServerChange(db, change, unsettled)
           }
           if (result.tripIds) {
             await dropOtherTrips(db, new Set(result.tripIds))
@@ -237,13 +249,14 @@ export class SyncService {
       await this.outbox.acknowledge(mutation.id)
     } else if (rejected) {
       await this.outbox.reject(mutation.id, rejected.message)
-      await this.markRowFailed(mutation)
+      // The row shows "needs attention" until the person decides.
+      await settleSyncState(await this.database, mutation)
     } else if (conflict) {
       const db = await this.database
-      await db.transaction('rw', db.table(conflict.serverRow.table), () =>
-        apply(db, conflict.serverRow)
-      )
-      await this.outbox.acknowledge(mutation.id)
+      await db.transaction('rw', serverChangeTables(db), async () => {
+        await this.outbox.acknowledgeIn(db, mutation.id)
+        await applyServerChange(db, conflict.serverRow, await this.outbox.unsettledByRow(db))
+      })
       this.notifier.conflictResolved()
     } else {
       // An answer that does not mention the mutation counts as no answer.
@@ -281,19 +294,6 @@ export class SyncService {
     })
   }
 
-  /** The row a refused change touched shows "needs attention" until the person decides. */
-  private async markRowFailed(entry: OutboxRecord): Promise<void> {
-    const mutation = outboxMutation(entry)
-    const table = mutation ? ENTITY_TABLES[mutation.entity] : undefined
-    if (!mutation || !table) {
-      return
-    }
-    const db = await this.database
-    if (await db.table(table).get(mutation.id)) {
-      await db.table(table).update(mutation.id, { syncState: 'failed' })
-    }
-  }
-
   private async track<T>(work: () => Promise<T>): Promise<T> {
     this.inFlight.update((count) => count + 1)
     try {
@@ -318,78 +318,6 @@ export class SyncService {
   private visible(): boolean {
     return this.document.visibilityState === 'visible'
   }
-}
-
-/**
- * Writes one server change to its table: an upsert, or a delete. A row the
- * device has changed and not yet synced keeps those fields (and is left
- * alone while its deletion is on its way).
- */
-async function apply(
-  db: MonkiTripsDb,
-  change: SyncChange,
-  pendingFields?: ReadonlySet<string>
-): Promise<void> {
-  const table = db.table(change.table)
-  if (change.deleted) {
-    await table.delete(change.row.id)
-    return
-  }
-  if (pendingFields && pendingFields.has('*')) {
-    return
-  }
-  if (pendingFields && pendingFields.size > 0) {
-    const local = await table.get(change.row.id)
-    if (local) {
-      await table.put(mergePendingRow(change.table, local, change.row, pendingFields))
-      return
-    }
-  }
-  await table.put(change.row)
-  if (change.table === 'tasks' && change.row.origin === 'document' && change.row.sourceDocumentId) {
-    await dropOptimisticPrintTasks(db, change.row.id, change.row.sourceDocumentId)
-  }
-}
-
-/**
- * A pulled share of an expense whose own new split (`shares`) is still in
- * the outbox, or whose deletion is: the device keeps its split until the
- * server answers. The push replaces the split as a whole and the next pull
- * brings the server's version of every share it touched.
- */
-async function splitPending(
-  db: MonkiTripsDb,
-  change: SyncChange,
-  pending: ReadonlyMap<string, ReadonlySet<string>>
-): Promise<boolean> {
-  if (change.table !== 'expenseShares') {
-    return false
-  }
-  const expenseId = change.deleted
-    ? (await db.expenseShares.get(change.row.id))?.expenseId
-    : change.row.expenseId
-  const fields = expenseId === undefined ? undefined : pending.get(expenseId)
-  return fields !== undefined && (fields.has('shares') || fields.has('*'))
-}
-
-/**
- * The server owns the one print task of a document: when its row arrives,
- * the optimistic copy the device made when the person tagged the document
- * (another id, never pushed) leaves.
- */
-async function dropOptimisticPrintTasks(
-  db: MonkiTripsDb,
-  serverTaskId: string,
-  documentId: string
-): Promise<void> {
-  await db.tasks
-    .filter(
-      (task) =>
-        task.id !== serverTaskId &&
-        task.origin === 'document' &&
-        task.sourceDocumentId === documentId
-    )
-    .delete()
 }
 
 /** The server's list of trips is authoritative: anything else leaves the device. */
