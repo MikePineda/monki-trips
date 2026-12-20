@@ -147,8 +147,8 @@ describe('MoneyPage', () => {
     const { tile, tileSub, until } = await render()
 
     await until(() => expect(tileSub('perDay')).toBe('over 18 trip days'))
-    // (A$1,000 − A$315) / 18, floored to the cent.
-    expect(tile('perDay')).toBe('A$38.05')
+    // (A$1,000 − A$315) / 18, floored to the cent; the expenses may load after the trip.
+    await until(() => expect(tile('perDay')).toBe('A$38.05'))
   })
 
   it('budget table view lists the same numbers as the bars', async () => {
