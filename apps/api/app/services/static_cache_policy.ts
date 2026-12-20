@@ -24,12 +24,26 @@ const ALWAYS_REVALIDATE = new Set([
 ])
 
 /**
- * Angular's output hashing: `name-XXXXXXXX.ext`. Initial files use an
- * uppercase hash (`main-SKJHZDS5.js`), lazy chunks a mixed-case one
- * (`chunk-D436evU6.js`). At least one uppercase letter or digit is required
- * so a plain word (`icon-maskable.png`) is never taken for a hash.
+ * Where Angular's build writes the files it hashes: the root and `media/`.
+ * Everything else (`icons/`, `stamps/`…) is copied from the web app's
+ * `public/` under the name it has there, so no name makes it immutable.
  */
-const CONTENT_HASH = /-(?=[A-Za-z0-9]*[A-Z0-9])[A-Za-z0-9]{8,}\.[a-z0-9]+$/
+const BUNDLER_FOLDER = /^(?:media\/)?[^/]+$/
+
+/**
+ * Angular's output hashing, `name-XXXXXXXX.ext`: always eight characters.
+ * Entry files, styles and media use capitals and the digits 2 to 7
+ * (`main-SKJHZDS5.js`). Lazy chunks use the URL-safe base64 alphabet, so
+ * `_` and `-` are part of the hash, at either end too
+ * (`chunk-CtV_29Zq.js`, `chunk--2w-atwU.js`).
+ *
+ * A wrong `immutable` cannot be taken back from a phone, a short-lived hash
+ * only costs a revalidation: a capital is required (a capital or a digit in
+ * a `chunk-`, a name only the bundler gives), so `icon-maskable.png` and
+ * `app-icon-192.png` are never taken for a hash.
+ */
+const ASSET_HASH = /-(?=[2-7]*[A-Z])[A-Z2-7]{8}\.[a-z0-9]+$/
+const CHUNK_HASH = /^chunk-(?=[a-z_-]*[A-Z0-9])[A-Za-z0-9_-]{8}\.js$/
 
 /**
  * Returns the caching headers for a file, given its path relative to the
@@ -42,7 +56,7 @@ export function cacheHeadersFor(relativePath: string): Record<string, string> {
   if (ALWAYS_REVALIDATE.has(fileName) || path.startsWith('i18n/')) {
     return { ...NO_CACHE }
   }
-  if (CONTENT_HASH.test(fileName)) {
+  if (BUNDLER_FOLDER.test(path) && (ASSET_HASH.test(fileName) || CHUNK_HASH.test(fileName))) {
     return { ...IMMUTABLE }
   }
   return { ...SHORT_LIVED }
