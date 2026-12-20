@@ -100,13 +100,16 @@ export class SyncPull {
     const changes = await this.rows(page, tripIds)
 
     const last = page.at(-1)
+    // Until the last page the client is only as fresh as the cursor it came with: keep that
+    // issue time, or a pull left half-way could outlive tombstones it never received.
+    const pagingSince = cursor?.issuedAt ?? now
     const horizon: SyncCursor = { xid: String(BigInt(xmin) - 1n), seq: MAX_SEQ, issuedAt: now }
     let next: SyncCursor
     if (hasMore && last && cursor && compareStamps(last, cursor) <= 0) {
       // The page ended inside the snapshot of a newly joined trip.
-      next = { xid: cursor.xid, seq: cursor.seq, issuedAt: now, snapshotAfter: last }
+      next = { xid: cursor.xid, seq: cursor.seq, issuedAt: pagingSince, snapshotAfter: last }
     } else if (hasMore && last) {
-      next = { xid: last.xid, seq: last.seq, issuedAt: now }
+      next = { xid: last.xid, seq: last.seq, issuedAt: pagingSince }
     } else if (last && compareStamps(last, horizon) > 0) {
       next = { xid: last.xid, seq: last.seq, issuedAt: now }
     } else {

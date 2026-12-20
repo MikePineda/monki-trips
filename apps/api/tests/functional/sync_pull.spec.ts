@@ -40,7 +40,7 @@ async function rawClient(): Promise<pg.Client> {
 }
 
 test.group('Sync pull', (group) => {
-  useFixedClock(group, new Date('2026-11-07T10:00:00Z'))
+  const clock = useFixedClock(group, new Date('2026-11-07T10:00:00Z'))
 
   test('without a cursor the answer is a snapshot of every live row of my trips', async ({
     client,
@@ -304,6 +304,33 @@ test.group('Sync pull', (group) => {
     assert.match(cursor.xid, /^\d+$/)
     assert.match(cursor.seq, /^\d+$/)
     assert.equal(cursor.issuedAt, Date.parse('2026-11-07T10:00:00Z'))
+  })
+
+  test('a pull left half-way keeps its age: purged tombstones it never got mean a full resync', async ({
+    client,
+    assert,
+  }) => {
+    const day = 24 * 60 * 60_000
+    const user = await makeUser()
+    const trip = await makeTrip(user)
+    const start = clock.now().getTime()
+    const first = await pull(client, user)
+    const old = first.body().data.cursor as string
+    for (const name of ['One', 'Two', 'Three']) {
+      await pushApplied(client, user, mutation(trip.id, 'stop', { name }))
+    }
+
+    clock.advance(80 * day)
+    const page = await pull(client, user, { cursor: old, limit: 1 })
+    assert.isTrue(page.body().data.hasMore)
+    assert.equal(decodeSyncCursor(page.body().data.cursor)?.issuedAt, start)
+    const rest = await pull(client, user, { cursor: page.body().data.cursor })
+    assert.isFalse(rest.body().data.hasMore)
+    assert.equal(decodeSyncCursor(rest.body().data.cursor)?.issuedAt, start + 80 * day)
+
+    clock.advance(11 * day)
+    const late = await pull(client, user, { cursor: page.body().data.cursor })
+    late.assertStatus(410)
   })
 
   test('pull never skips a row committed by a concurrent transaction', async ({
