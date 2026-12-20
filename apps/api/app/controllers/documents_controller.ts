@@ -6,11 +6,13 @@ import { inject } from '@adonisjs/core'
 import type { HttpContext } from '@adonisjs/core/http'
 import drive from '@adonisjs/drive/services/main'
 import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { errors as vineErrors } from '@vinejs/vine'
 import type { Infer } from '@vinejs/vine/types'
 import { fileTypeFromFile } from 'file-type'
 import type { ApiEnvelope, TripDocumentRow } from '@monkitrips/shared'
 import { Clock } from '#services/clock'
+import { DocumentFiles } from '#services/document_files'
 import { ApiException } from '#exceptions/api_exception'
 import {
   MAX_DOCUMENT_BYTES,
@@ -36,7 +38,10 @@ const SIGNED_URL_TTL = '300s'
  */
 @inject()
 export default class DocumentsController {
-  constructor(private readonly clock: Clock) {}
+  constructor(
+    private readonly clock: Clock,
+    private readonly files: DocumentFiles
+  ) {}
 
   async store(ctx: HttpContext): Promise<ApiEnvelope<TripDocumentRow>> {
     const file = ctx.request.file('file', { size: MAX_DOCUMENT_BYTES })
@@ -104,8 +109,15 @@ export default class DocumentsController {
       (body.title ?? file.clientName.replace(/\.[^.]+$/, '').slice(0, 200)) || 'Document'
     const tags = body.tags ?? []
     const changedAt = now.getTime()
-    const row = await db.transaction(async (trx) => {
-      const trip = (await trx.from('trips').where('id', tripId).first()) as DbRow
+    const write = async (trx: TransactionClientContract) => {
+      // Shared lock: the trip may have been deleted, or claimed by a purge, while the bytes went up.
+      const trip = (await trx
+        .from('trips')
+        .where('id', tripId)
+        .whereNull('deleted_at')
+        .forShare()
+        .first()) as DbRow | null
+      if (!trip) throw new ApiException('E_ROW_NOT_FOUND')
       await trx.table('documents').insert({
         id,
         trip_id: tripId,
@@ -138,9 +150,26 @@ export default class DocumentsController {
         fields: ['title', 'tags', 'eventId', 'availableOffline', 'file'],
       })
       return fresh
-    })
+    }
+    let row: DbRow
+    try {
+      row = await db.transaction(write)
+    } catch (error) {
+      await this.discard(id, key)
+      throw error
+    }
     ctx.response.status(201)
     return { data: rowToWire(PULL_ENTITIES.document, row) as unknown as TripDocumentRow }
+  }
+
+  /**
+   * Deletes the bytes of an upload whose row could not be written: nothing
+   * points at them, so no purge would ever find them. Unless the same
+   * upload sent twice did write the row: then the bytes are that document's.
+   */
+  private async discard(id: string, key: string): Promise<void> {
+    const stored = await db.from('documents').where('id', id).first()
+    if (!stored) await this.files.remove(key)
   }
 
   /** 302 to a signed URL that works for five minutes; images and PDFs open inline, the rest download. */
