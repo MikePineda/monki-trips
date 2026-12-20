@@ -2,6 +2,7 @@ import app from '@adonisjs/core/services/app'
 import { type HttpContext, ExceptionHandler } from '@adonisjs/core/http'
 import { requestI18n } from '#middleware/detect_user_locale_middleware'
 import { ApiException } from '#exceptions/api_exception'
+import { drainRequest } from '#exceptions/drain_request'
 import { isUniqueViolation, uniqueViolationCode } from '#exceptions/unique_violation'
 
 /**
@@ -35,6 +36,7 @@ export default class HttpExceptionHandler extends ExceptionHandler {
 
     // The multipart parser's size limit is the document size limit.
     if (httpError.code === 'E_REQUEST_ENTITY_TOO_LARGE') {
+      await drainRequest(ctx.request.request)
       return this.handle(new ApiException('E_FILE_TOO_LARGE'), ctx)
     }
 
