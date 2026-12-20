@@ -2,7 +2,7 @@ import { test } from '@japa/runner'
 import { randomUUID } from 'node:crypto'
 import { DateTime } from 'luxon'
 import db from '@adonisjs/lucid/services/db'
-import { SYNC_PURGE_HORIZON_DAYS } from '@monkitrips/shared'
+import { SYNC_PURGE_HORIZON_DAYS, SYNC_PUSH_ENTITIES } from '@monkitrips/shared'
 import { actingAs } from '#tests/helpers/acting_as'
 import { makeUser } from '#tests/helpers/make_user'
 import { addMember, makeTrip } from '#tests/helpers/make_trip'
@@ -274,6 +274,66 @@ test.group('Sync push', (group) => {
     assert.equal(late.status, 'rejected')
     assert.equal(late.error?.code, 'E_ROW_DELETED')
     assert.equal((late.row as { name: string }).name, 'Gone')
+  })
+
+  test('deleting a row the trip has no trace of answers that it is gone and writes nothing', async ({
+    client,
+    db: dbAssert,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const trip = await makeTrip(owner)
+    const deletable = SYNC_PUSH_ENTITIES.filter((one) => one !== 'trip' && one !== 'emergency')
+
+    const results = await push(
+      client,
+      owner,
+      deletable.map((entity) => mutation(trip.id, entity, {}, { op: 'delete' }))
+    )
+
+    for (const result of results) {
+      assert.equal(result.status, 'rejected')
+      assert.equal(result.error?.code, 'E_ROW_DELETED')
+      assert.notProperty(result, 'row')
+    }
+    await dbAssert.assertCount('sync_mutations', 0)
+    assert.isEmpty(
+      await db.from('trip_activity').where('trip_id', trip.id).where('action', 'deleted')
+    )
+  })
+
+  test('deleting an id of another trip, live or deleted, or in a trip of others answers not found', async ({
+    client,
+    assert,
+  }) => {
+    const owner = await makeUser()
+    const other = await makeUser()
+    const trip = await makeTrip(owner)
+    const otherTrip = await makeTrip(other)
+    const live = mutation(otherTrip.id, 'stop', { name: 'Theirs' })
+    const gone = mutation(otherTrip.id, 'stop', { name: 'Theirs, deleted' })
+    await pushApplied(client, other, live)
+    await pushApplied(client, other, gone)
+    await pushApplied(
+      client,
+      other,
+      mutation(otherTrip.id, 'stop', {}, { id: gone.id, op: 'delete' })
+    )
+
+    const results = await push(client, owner, [
+      mutation(trip.id, 'stop', {}, { id: live.id, op: 'delete' }),
+      mutation(trip.id, 'stop', {}, { id: gone.id, op: 'delete' }),
+      mutation(otherTrip.id, 'stop', {}, { id: live.id, op: 'delete' }),
+      mutation(otherTrip.id, 'stop', {}, { op: 'delete' }),
+    ])
+
+    for (const result of results) {
+      assert.equal(result.status, 'rejected')
+      assert.equal(result.error?.code, 'E_ROW_NOT_FOUND')
+      assert.notProperty(result, 'row')
+    }
+    const [row] = await db.from('stops').where('id', live.id)
+    assert.isNull(row.deleted_at)
   })
 
   test('a non-member is told the trip does not exist and writes nothing', async ({

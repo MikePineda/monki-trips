@@ -129,5 +129,10 @@ export function rejectionForModel(error: MutationRejected): ToolInputError {
   if (error.error.code === 'E_ROW_NOT_FOUND') {
     return new ToolInputError('The change was refused: a referenced row is not part of this trip.')
   }
+  if (error.error.code === 'E_ROW_DELETED') {
+    return new ToolInputError(
+      'The change was refused: the row no longer exists in this trip. Read the trip again before proposing.'
+    )
+  }
   return new ToolInputError(`The change was refused (${error.error.code}).`)
 }
