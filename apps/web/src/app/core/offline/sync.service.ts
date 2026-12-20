@@ -20,6 +20,7 @@ import {
   META_CURSOR,
   META_DEVICE_USER,
   META_LAST_PULL_AT,
+  META_REREAD,
   META_SYNCED_ENTITIES,
   MetaStore,
 } from './meta.store'
@@ -35,7 +36,7 @@ import {
   type SyncTable,
 } from './records'
 import { settleSyncState } from './settle-sync-state'
-import { SYNC_API, SyncCursorExpired, type SyncPushResult } from './sync-api'
+import { SYNC_API, SyncCursorExpired, type SyncPullResult, type SyncPushResult } from './sync-api'
 import { SYNC_NOTIFIER } from './sync-notifier'
 
 /** Pull period while the app is visible. */
@@ -156,7 +157,8 @@ export class SyncService {
 
   /**
    * Fetches what changed since the stored cursor and applies it page by
-   * page, each page atomically. An expired cursor (410) clears the device's
+   * page, each page atomically; after a lost answer it then reads every row
+   * again (`META_REREAD`). An expired cursor (410) clears the device's
    * copy, keeps the outbox and starts over without a cursor.
    */
   async pull(): Promise<void> {
@@ -260,19 +262,32 @@ export class SyncService {
     await this.syncNow()
   }
 
+  /**
+   * First from the stored cursor to the end, then, when a lost answer asked
+   * for it, every row from scratch. That second reading never touches the
+   * stored cursor: a pull from scratch leaves tombstones out and answers a
+   * cursor already past them, while the stored one still brings them.
+   */
   private async pullPages(): Promise<void> {
     const entities = syncedEntitiesKey()
     const owner = await this.meta.get<string>(META_DEVICE_USER)
     let lostRaces = 0
-    let hasMore = true
-    while (hasMore) {
+    let upToDate = false
+    for (;;) {
       if (this.signedOut()) {
         throw new Error('Nobody is signed in')
       }
       // A newly mapped entity: the stored cursor skipped its rows, so the first page starts from scratch.
       const fromScratch = (await this.meta.get<string>(META_SYNCED_ENTITIES)) !== entities
       const stored = await this.meta.get<string>(META_CURSOR)
-      const result = await this.ask(() => this.api.pull(fromScratch ? null : (stored ?? null)))
+      const reread: string | undefined = upToDate
+        ? await this.meta.get<string>(META_REREAD)
+        : undefined
+      if (upToDate && reread === undefined) {
+        return
+      }
+      const from: string | null | undefined = reread ?? (fromScratch ? null : stored)
+      const result: SyncPullResult = await this.ask(() => this.api.pull(from || null))
       const pulledAt = this.clock()
       const db = await this.database
       const outcome = await db.transaction(
@@ -285,8 +300,12 @@ export class SyncService {
           }
           const current = (await db.meta.get(META_CURSOR))?.value
           if (current !== stored) {
-            // Cleared: whoever did it (a lost answer, an expired cursor, a sign-out) reads everything again.
+            // Cleared: whoever did it (an expired cursor, a sign-out) reads everything again.
             return current === undefined ? 'ended' : 'moved'
+          }
+          if (upToDate && (await db.meta.get(META_REREAD))?.value !== reread) {
+            // Another pull got further with it, or one more lost answer starts it over.
+            return 'moved'
           }
           const unsettled = await this.outbox.unsettledByRow(db)
           for (const change of result.changes) {
@@ -295,11 +314,17 @@ export class SyncService {
           if (result.tripIds) {
             await dropOtherTrips(db, new Set(result.tripIds))
           }
-          await db.meta.bulkPut([
-            { key: META_CURSOR, value: result.cursor },
-            { key: META_LAST_PULL_AT, value: pulledAt },
-            { key: META_SYNCED_ENTITIES, value: entities },
-          ])
+          await db.meta.put({ key: META_LAST_PULL_AT, value: pulledAt })
+          if (!upToDate) {
+            await db.meta.bulkPut([
+              { key: META_CURSOR, value: result.cursor },
+              { key: META_SYNCED_ENTITIES, value: entities },
+            ])
+          } else if (result.hasMore) {
+            await db.meta.put({ key: META_REREAD, value: result.cursor })
+          } else {
+            await db.meta.delete(META_REREAD)
+          }
           return 'stored'
         }
       )
@@ -310,8 +335,11 @@ export class SyncService {
         }
         continue
       }
+      if (outcome === 'ended') {
+        return
+      }
       lostRaces = 0
-      hasMore = outcome === 'stored' && result.hasMore === true
+      upToDate ||= result.hasMore !== true
     }
   }
 
@@ -336,7 +364,8 @@ export class SyncService {
           )
           .delete()
       }
-      await db.meta.delete(META_CURSOR)
+      // Without a copy everything is read from scratch anyway.
+      await db.meta.bulkDelete([META_CURSOR, META_REREAD])
     })
   }
 
@@ -397,8 +426,8 @@ export class SyncService {
         await this.outbox.acknowledgeIn(db, mutation.id)
         await settleSyncState(db, mutation)
         if (result.duplicates?.includes(mutation.id)) {
-          // The pulls since the lost answer went past the server's row: read everything again.
-          await db.meta.delete(META_CURSOR)
+          // The pulls since the lost answer went past rows this change hid: read everything again.
+          await db.meta.put({ key: META_REREAD, value: '' })
         }
       })
     } else if (rejected) {
